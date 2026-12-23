@@ -15,6 +15,10 @@ h1, h2, h3, p { margin: 0; }
 h1 { font-size: 2rem; font-weight: 800; font-stretch: 118%; letter-spacing: -.02em; }
 h2 { font-size: 1.05rem; font-weight: 700; }
 h3 { font-size: 1rem; font-weight: 700; }
+.logo { display: flex; gap: 4px; }
+.logo span { position: relative; display: grid; place-items: center; width: 3rem; height: 3.3rem; padding-top: .5rem; border-radius: 5px; background: var(--c); color: #14232b; font-size: 1.6rem; font-weight: 750; font-stretch: 100%; line-height: 1; }
+.logo small { position: absolute; top: 4px; left: 5px; font-size: .6rem; font-weight: 600; letter-spacing: 0; }
+.top.title { flex-wrap: wrap; row-gap: .2rem; }
 button { font: inherit; font-weight: 600; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 6px; padding: .55rem .8rem; min-height: 44px; cursor: pointer; touch-action: manipulation; }
 button:disabled { opacity: .5; cursor: default; }
 button:focus-visible { outline: 3px solid var(--water); outline-offset: 2px; }
@@ -161,4 +165,3 @@ dialog.sheet { border: 0; } dialog::backdrop { background: rgb(10 18 22 / .6); }
   .tile.small .sym { font-size: 1.9rem; } .tile.small .name { font-size: .72rem; font-stretch: 90%; } .tile.small .num { font-size: .7rem; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } .float { animation: none; } }
-@media (max-width: 380px) { h1 { font-size: 1.55rem; } .top nav { gap: .1rem; } .top nav button { font-size: .85rem; } }

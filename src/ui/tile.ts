@@ -12,6 +12,12 @@ export const colorOf = (id: CardId) => OWN[id] ?? FAMILY[CARDS[id].family];
 export const atom = (id: CardId, n = 1, missing = false) =>
   `<span class="atom${missing ? ' missing' : ''}" style="--c:${colorOf(id)}">${n > 1 ? n : ''}${id}</span>`;
 
+/** The name spelled in real elements: rhenium, actinium, titanium, oxygen, nitrogen, sulfur. */
+export const LOGO = `<h1 class="logo" aria-label="Reactions">${([
+  ['Re', 75, FAMILY.metal], ['Ac', 89, FAMILY.actinide], ['Ti', 22, FAMILY.metal],
+  ['O', 8, OWN.O], ['N', 7, OWN.N], ['S', 16, OWN.S],
+] as const).map(([sym, n, c]) => `<span style="--c:${c}" aria-hidden="true"><small>${n}</small>${sym}</span>`).join('')}</h1>`;
+
 export interface TileOptions { attrs?: string; selected?: boolean; disabled?: boolean; cost?: boolean; extra?: string; small?: boolean; label?: string }
 
 export function tile(id: CardId, o: TileOptions = {}): string {

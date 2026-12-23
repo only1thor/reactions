@@ -1,6 +1,6 @@
 {
-  "name": "Elements",
-  "short_name": "Elements",
+  "name": "Reactions",
+  "short_name": "Reactions",
   "description": "A card game about chemistry.",
   "start_url": "./",
   "scope": "./",

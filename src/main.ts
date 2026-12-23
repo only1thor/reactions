@@ -7,7 +7,7 @@ import { DECAY_START, Fight, type Side } from './game/fight.ts';
 import { archive, recordRound, replayFight, stillAccurate, tally, type GameRecord, type RoundRecord } from './game/history.ts';
 import * as M from './game/match.ts';
 import { playFight } from './ui/fight-view.ts';
-import { atom, details, tile } from './ui/tile.ts';
+import { atom, details, LOGO, tile } from './ui/tile.ts';
 
 type Zone = 'draw' | 'hand' | 'table' | 'foe';
 type Level = 'easy' | 'normal';
@@ -38,7 +38,7 @@ function deckScreen() {
   const size = M.deckSize(save.deck);
   const problem = size < M.DECK_MIN ? `Add ${M.DECK_MIN - size} more` : size > M.DECK_MAX ? `Remove ${size - M.DECK_MAX}` : '';
   app.innerHTML = `<div class="page deck">
-    <header class="top"><h1>Elements</h1><nav><button class="plain" data-do="history">Past games</button><button class="plain" data-do="help">How to play</button></nav></header>
+    <header class="top title">${LOGO}<nav><button class="plain" data-do="history">Past games</button><button class="plain" data-do="help">How to play</button></nav></header>
     <p class="lead">Build a deck of ${M.DECK_MIN} to ${M.DECK_MAX} cards, up to ${M.MAX_COPIES} of each. A small deck finds its combos sooner. A big one never runs out of options.</p>
     <div class="starters"><span>Start from</span>${PRESETS.map((p) => `<button data-do="preset" data-id="${p.id}">${p.name}</button>`).join('')}<button data-do="clear">Empty</button></div>
     <div class="collection">${CARD_IDS.map((id) => {
