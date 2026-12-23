@@ -6,6 +6,7 @@ import { PRESETS } from '../src/game/decks.ts';
 import { Fight, type FightEvent, type Table } from '../src/game/fight.ts';
 import { archive, HISTORY_MAX, recordRound, replayFight, stillAccurate, type GameRecord } from '../src/game/history.ts';
 import * as M from '../src/game/match.ts';
+import { shuffle } from '../src/game/rng.ts';
 
 const until = (f: Fight, seconds: number) => {
   const events: (FightEvent & { t: number })[] = [];
@@ -118,4 +119,23 @@ test('history keeps the newest games and skips ones without a fight', () => {
   for (let i = 0; i < HISTORY_MAX + 5; i++) h = archive(h, { ...game, started: i }, 1);
   assert.equal(h.length, HISTORY_MAX);
   assert.equal(h[0].started, HISTORY_MAX + 4);
+});
+
+test('deck view odds match what redrawing actually gives, with a full and a short pile', () => {
+  for (const pile of [8, 3, 0]) {
+    const m = M.newMatch([{ H: 3, O: 3, Na: 3, K: 2, He: 1, N: 1 }, PRESETS[1].deck], 5), p = m.players[0];
+    p.discard.push(...p.pile.splice(pile));
+    const { possible, later } = M.nextDraw(p);
+    assert.equal([...possible, ...later].reduce((a, c) => a + c.count, 0), 13);
+    const seen: Record<string, number> = {}, runs = 20000;
+    for (let i = 0; i < runs; i++) {
+      // Shuffle a copy, since a player does not know the order of the pile.
+      const trial = structuredClone(m), t = trial.players[0];
+      t.pile = shuffle(m.rng, t.pile); trial.rng.state = i * 9973; t.budget = 1;
+      M.reroll(trial, 0);
+      for (const c of new Set(t.draw)) seen[c!] = (seen[c!] ?? 0) + 1;
+    }
+    const chance = Object.fromEntries(possible.map((c) => [c.id, c.chance]));
+    for (const id of CARD_IDS) assert.ok(Math.abs((seen[id] ?? 0) / runs - (chance[id] ?? 0)) < 0.02, `pile ${pile}, ${id}`);
+  }
 });

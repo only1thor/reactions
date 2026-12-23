@@ -96,8 +96,8 @@ h2 small { font-weight: 500; color: var(--soft); }
 .row { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .slot { aspect-ratio: 1 / 1.12; width: 100%; min-height: 0; padding: 0; border-radius: 5px; border: 1.5px dashed var(--line); background: none; }
 .slot.open { border-color: var(--ink); background: var(--panel); }
-.market h2 { display: flex; align-items: center; gap: .8rem; }
-.market h2 button { margin-left: auto; font-size: .88rem; }
+.market h2 { display: flex; align-items: center; gap: .5rem; }
+.market h2 button { font-size: .88rem; } .market h2 .budget { margin-right: auto; }
 .budget { font-weight: 500; } .budget b { font-size: 1.35rem; font-weight: 800; }
 .draw { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
 .empty { color: var(--soft); font-size: .92rem; grid-column: 1 / -1; padding: .4rem 0; }
@@ -160,6 +160,14 @@ dialog.sheet:not([open]) { display: none; }
 dialog.sheet { border: 0; } dialog::backdrop { background: rgb(10 18 22 / .6); }
 .help ol { margin: 0; padding-left: 1.2rem; display: grid; gap: .4rem; }
 .help .go { width: 100%; }
+
+dialog.pool { padding-bottom: 0; }
+.pool section p { color: var(--soft); font-size: .9rem; margin: .1rem 0 .5rem; }
+.poolgrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem .4rem; text-align: center; font-size: .82rem; }
+.poolgrid > div { position: relative; }
+.many { position: absolute; top: -7px; right: -6px; z-index: 3; padding: .2rem .35rem; border-radius: 1rem; background: var(--ink); color: var(--panel); font-size: .72rem; font-weight: 700; line-height: 1; pointer-events: none; }
+.poolfoot { position: sticky; bottom: 0; background: var(--panel); border-top: 1.5px solid var(--line); margin-inline: -1.2rem; padding: .7rem 1.2rem 1rem; }
+.poolfoot .info { max-height: 26dvh; }
 
 @media (min-width: 640px) {
   .tile.small .sym { font-size: 1.9rem; } .tile.small .name { font-size: .72rem; font-stretch: 90%; } .tile.small .num { font-size: .7rem; }

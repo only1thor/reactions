@@ -82,6 +82,36 @@ function drawCards(m: Match, p: Player) {
   }
 }
 
+export interface PoolEntry { id: CardId; count: number; chance: number }
+
+/**
+ * What the next draw can contain, whether from a reroll or the next round.
+ * Draws come from the pile. Only when it runs short is the discard, with the cards on offer now, shuffled in.
+ */
+export function nextDraw(p: Player): { possible: PoolEntry[]; later: PoolEntry[] } {
+  const rest = [...p.discard, ...p.draw.filter((c) => c !== null)];
+  const count = (cards: CardId[], id: CardId) => cards.filter((c) => c === id).length;
+  /** Chance of at least one hit when drawing `take` cards from `total`, `hits` of which match. */
+  const atLeastOne = (total: number, hits: number, take: number) => {
+    let miss = 1;
+    for (let i = 0; i < Math.min(take, total); i++) miss *= Math.max(0, total - hits - i) / (total - i);
+    return 1 - miss;
+  };
+  const short = Math.max(0, DRAW - p.pile.length);
+  const possible: PoolEntry[] = [], later: PoolEntry[] = [];
+  for (const id of new Set([...p.pile, ...rest])) {
+    const inPile = count(p.pile, id), inRest = count(rest, id);
+    if (short === 0) {
+      if (inPile) possible.push({ id, count: inPile, chance: atLeastOne(p.pile.length, inPile, DRAW) });
+      if (inRest) later.push({ id, count: inRest, chance: 0 });
+    } else {
+      possible.push({ id, count: inPile + inRest, chance: inPile ? 1 : atLeastOne(rest.length, inRest, short) });
+    }
+  }
+  const order = (a: PoolEntry, b: PoolEntry) => b.chance - a.chance || CARDS[a.id].number - CARDS[b.id].number;
+  return { possible: possible.sort(order), later: later.sort(order) };
+}
+
 export function reroll(m: Match, side: Side): boolean {
   const p = m.players[side];
   if (p.budget < REROLL_COST) return false;

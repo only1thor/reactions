@@ -141,8 +141,8 @@ function shopScreen() {
     <section><h2>${scouted ? 'Their table last round' : 'Their table'}</h2>
       ${scouted ? `<div class="row">${m.seen[1].map((id, i) => id ? tile(id, { small: true, selected: sel('foe', i), attrs: attrs('foe', i) }) : '<div class="slot"></div>').join('')}</div>`
         : '<p class="empty">You see it after the first fight.</p>'}</section>
-    <section class="market"><h2>Draw<span class="budget"><b>${p.budget}</b> to spend</span>
-      <button data-do="reroll"${p.budget < M.REROLL_COST ? ' disabled' : ''}>New draw for ${M.REROLL_COST}</button></h2>
+    <section class="market"><h2><span class="budget"><b>${p.budget}</b> to spend</span>
+      <button data-do="pool">Deck</button><button data-do="reroll"${p.budget < M.REROLL_COST ? ' disabled' : ''}>New draw for ${M.REROLL_COST}</button></h2>
       <div class="draw">${p.draw.map((id, i) => id ? tile(id, { cost: true, selected: sel('draw', i), disabled: CARDS[id].cost > p.budget, attrs: attrs('draw', i) }) : '<div class="slot sold"></div>').join('')}</div></section>
     <section><h2>Your table</h2><div class="row mine">${slots}</div></section>
     <section><h2>Hand <small>${p.hand.length} of ${M.HAND_MAX}</small></h2>
@@ -150,6 +150,41 @@ function shopScreen() {
     <footer class="dock">${at ? `<div class="info">${details(at, p.table)}</div>` : ''}
       <div class="dockrow">${action || '<span class="hint">Tap a card to see what it does</span>'}
       <button class="go fightgo" data-do="fight"${p.table.some(Boolean) ? '' : ' disabled'}>Fight</button></div></footer></div>`;
+}
+
+/** What is left in the deck, to weigh up a new draw. Never reveals the order. */
+function pool() {
+  const p = save.match!.players[0];
+  const { possible, later } = M.nextDraw(p);
+  const count = (cards: (CardId | null)[]) => [...new Set(cards.filter((c) => c !== null))]
+    .map((id) => ({ id, count: cards.filter((c) => c === id).length, chance: 0 }));
+  const inPlay = count([...p.table, ...p.hand]);
+  const percent = (x: number) => (x === 1 ? 'Certain' : x > 0.99 ? '99%' : `${Math.max(1, Math.round(x * 100))}%`);
+  const group = (title: string, note: string, cards: M.PoolEntry[], odds = false) => cards.length ? `<section><h3>${title}</h3><p>${note}</p>
+    <div class="poolgrid">${cards.map((c) => `<div>${tile(c.id, { small: true, attrs: `data-look="${c.id}"`, label: ` ${c.count} here.${odds ? ` ${percent(c.chance)} chance.` : ''}` })}${c.count > 1 ? `<span class="many">×${c.count}</span>` : ''}${odds ? `<b>${percent(c.chance)}</b>` : ''}</div>`).join('')}</div></section>` : '';
+  const d = document.createElement('dialog');
+  d.className = 'sheet pool';
+  d.innerHTML = `<h2 tabindex="-1" autofocus>Your deck</h2>
+    ${group('Next draw', p.pile.length < M.DRAW
+      ? 'The deck is running out, so everything not in play gets shuffled back in. Chance of seeing each card:'
+      : `${M.DRAW} of these ${p.pile.length} cards. Chance of seeing each one:`, possible, true)
+      || '<p>Every card you have is in play, so there is nothing left to draw.</p>'}
+    ${group('Not yet', 'Already offered, including the cards on offer now. They return when the deck runs out.', later)}
+    ${group('In play', 'On your table or in your hand.', inPlay)}
+    <div class="poolfoot"><div class="info" hidden></div><div class="dockrow"><button data-close>Close</button>
+      <button class="go" data-do="reroll"${p.budget < M.REROLL_COST || !possible.length ? ' disabled' : ''}>New draw for ${M.REROLL_COST}</button></div></div>`;
+  d.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement, look = t.closest<HTMLElement>('[data-look]');
+    if (t === d || t.closest('[data-close]')) d.close();
+    if (look) {
+      const info = d.querySelector<HTMLElement>('.info')!;
+      info.hidden = false;
+      info.innerHTML = details(look.dataset.look as CardId, p.table);
+    }
+  });
+  d.addEventListener('close', () => d.remove());
+  app.append(d);
+  d.showModal();
 }
 
 function choose(zone: Zone, i: number) {
@@ -269,6 +304,7 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   recycle: () => { if (pick) M.recycleFromHand(save.match!.players[0], pick.i); pick = null; persist(); render(); },
   pickup: () => { if (pick) M.pickUp(save.match!.players[0], pick.i); pick = null; persist(); render(); },
   reroll: () => { M.reroll(save.match!, 0); pick = null; persist(); render(); },
+  pool,
   fight: startFight,
   next: () => go('shop'),
   quit: () => { if (confirm('Leave this match? It counts as neither a win nor a loss, but you can still rewatch its rounds.')) {
