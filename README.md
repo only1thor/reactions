@@ -20,6 +20,7 @@ npm run build      # type check and build to dist/
 - `src/game/cards.ts`: every card and recipe, with its numbers, text and behaviour. **Start here to add a card.**
 - `src/game/fight.ts`: the fight engine. Deterministic, with no UI.
 - `src/game/match.ts`: deck limits, budget, drawing and scoring.
+- `src/game/history.ts`: past games. Rounds are saved as the two tables and replayed through the engine.
 - `src/game/ai.ts`: the opponent, which picks cards by simulating fights.
 - `src/game/decks.ts`: opponent and starter decks.
 - `src/ui/`, `src/main.ts`: screens and fight animation.

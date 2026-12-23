@@ -4,16 +4,17 @@ import { aiTurn } from './game/ai.ts';
 import { CARD_IDS, CARDS, type CardId } from './game/cards.ts';
 import { PRESETS } from './game/decks.ts';
 import { DECAY_START, Fight, type Side } from './game/fight.ts';
+import { archive, recordRound, replayFight, stillAccurate, tally, type GameRecord, type RoundRecord } from './game/history.ts';
 import * as M from './game/match.ts';
 import { playFight } from './ui/fight-view.ts';
 import { atom, details, tile } from './ui/tile.ts';
 
 type Zone = 'draw' | 'hand' | 'table' | 'foe';
 type Level = 'easy' | 'normal';
-interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean }
+interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean; game: GameRecord | null; history: GameRecord[] }
 
 const KEY = 'elements-v1';
-const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false };
+const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false, game: null, history: [] };
 let save: Save = fresh;
 try { save = { ...fresh, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }; } catch { /* unreadable save: start over */ }
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode: play without saving */ } };
@@ -22,12 +23,14 @@ const app = document.getElementById('app')!;
 /** The easy opponent gets this much less budget per round. */
 const EASY_INCOME = M.BUDGET - 2;
 
-let screen: 'deck' | 'opponent' | 'shop' = save.match ? 'shop' : 'deck';
+let screen: 'deck' | 'opponent' | 'shop' | 'history' = save.match ? 'shop' : 'deck';
 let deckPick: CardId | null = null;
 let pick: { zone: Zone; i: number } | null = null;
 let onLeaveFight: (() => void) | null = null;
 
-const foe = () => PRESETS.find((p) => p.id === save.foe) ?? PRESETS[0];
+const foeNamed = (id: string) => PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+const foe = () => foeNamed(save.foe);
+const newGame = (): GameRecord => ({ started: Date.now(), foe: save.foe, level: save.level, result: null, rounds: [] });
 
 // --- Deck builder -----------------------------------------------------------
 
@@ -35,7 +38,7 @@ function deckScreen() {
   const size = M.deckSize(save.deck);
   const problem = size < M.DECK_MIN ? `Add ${M.DECK_MIN - size} more` : size > M.DECK_MAX ? `Remove ${size - M.DECK_MAX}` : '';
   app.innerHTML = `<div class="page deck">
-    <header class="top"><h1>Elements</h1><button class="plain" data-do="help">How to play</button></header>
+    <header class="top"><h1>Elements</h1><nav><button class="plain" data-do="history">Past games</button><button class="plain" data-do="help">How to play</button></nav></header>
     <p class="lead">Build a deck of ${M.DECK_MIN} to ${M.DECK_MAX} cards, up to ${M.MAX_COPIES} of each. A small deck finds its combos sooner. A big one never runs out of options.</p>
     <div class="starters"><span>Start from</span>${PRESETS.map((p) => `<button data-do="preset" data-id="${p.id}">${p.name}</button>`).join('')}<button data-do="clear">Empty</button></div>
     <div class="collection">${CARD_IDS.map((id) => {
@@ -59,6 +62,52 @@ function opponentScreen() {
     <div class="foes">${PRESETS.map((p) => `<button class="foe" data-do="start" data-id="${p.id}">
       <span class="minis">${(Object.entries(p.deck) as [CardId, number][]).filter(([, n]) => n > 1).slice(0, 4).map(([id]) => atom(id)).join('')}</span>
       <span><b>${p.name}</b>${p.blurb}</span>${save.beaten.includes(`${p.id}:${save.level}`) ? '<em>Beaten</em>' : ''}</button>`).join('')}</div></div>`;
+}
+
+// --- Past games -------------------------------------------------------------
+
+/** One button per recorded round. `key` is an index into the history, or 'live' for the current match. */
+const roundButtons = (g: GameRecord, key: string) => g.rounds.map((r, i) => {
+  const res = r.winner === 0 ? 'won' : r.winner === 1 ? 'lost' : 'tied';
+  return `<button class="${res}" data-do="replay" data-id="${key}.${i}" aria-label="Watch round ${r.round}, ${res}">Round ${r.round}<small>${res}</small></button>`;
+}).join('');
+
+function historyScreen() {
+  const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  const outcome = (g: GameRecord) => ({ 0: 'Won', 1: 'Lost', draw: 'Draw', left: 'Left' })[g.result ?? 'left'];
+  app.innerHTML = `<div class="page">
+    <header class="top"><button class="plain" data-do="to-deck">Back to deck</button></header>
+    <h2>Past games</h2>
+    ${save.history.length ? '' : '<p class="lead">No games yet. Matches you play are kept here so you can watch every round again.</p>'}
+    <div class="games">${save.history.map((g, gi) => {
+      const [a, b] = tally(g);
+      return `<section class="game"><h3>${outcome(g)} ${a}–${b} <span>vs ${foeNamed(g.foe).name}, ${g.level === 'easy' ? 'Easy' : 'Normal'}</span></h3>
+        <time>${date.format(g.started)}</time>
+        <div class="rounds">${roundButtons(g, `${gi}`)}</div></section>`;
+    }).join('')}</div></div>`;
+}
+
+/** Plays a recorded round, then hands over to `done`. */
+function watch(r: RoundRecord, name: string, done: (fight: Fight) => void) {
+  const fight = replayFight(r);
+  document.body.classList.add('lights-off');
+  onLeaveFight?.();
+  let live = true;
+  onLeaveFight = () => { live = false; };
+  playFight(app, fight, name, r.round, save.speed, (s) => { save.speed = s; persist(); }, () => live && done(fight));
+}
+
+function replay(key: string, ri: number) {
+  const live = key === 'live';
+  const g = live ? save.game : save.history[Number(key)], r = g?.rounds[ri];
+  if (!g || !r) return;
+  watch(r, foeNamed(g.foe).name, (fight) => {
+    const next = g.rounds[ri + 1];
+    sheet(`Round ${r.round}: ${r.winner === 0 ? 'you won' : r.winner === 1 ? 'you lost' : 'nobody survived'}`,
+      stillAccurate(r) ? `The fight took ${Math.round(fight.time)}s.` : 'Cards have changed since this game, so the replay no longer matches how it was played.',
+      fight, `<button data-do="${live ? 'next' : 'history'}">${live ? 'Back to match' : 'Past games'}</button><button data-do="replay" data-id="${key}.${ri}">Replay</button>
+        ${next ? `<button class="go" data-do="replay" data-id="${key}.${ri + 1}">Round ${next.round}</button>` : ''}`);
+  });
 }
 
 // --- Shop -------------------------------------------------------------------
@@ -88,6 +137,7 @@ function shopScreen() {
   app.innerHTML = `<div class="page shop">
     <header class="top"><div><b>Round ${m.round}</b> vs ${foe().name}</div><div class="score" aria-label="You ${m.wins[0]}, opponent ${m.wins[1]}, first to ${M.WINS_NEEDED}">
       ${m.wins[0]}<small>–</small>${m.wins[1]}</div><button class="plain" data-do="quit">Leave</button></header>
+    ${save.game?.rounds.length ? `<section><h2>Rewatch</h2><div class="rounds strip">${roundButtons(save.game, 'live')}</div></section>` : ''}
     <section><h2>${scouted ? 'Their table last round' : 'Their table'}</h2>
       ${scouted ? `<div class="row">${m.seen[1].map((id, i) => id ? tile(id, { small: true, selected: sel('foe', i), attrs: attrs('foe', i) }) : '<div class="slot"></div>').join('')}</div>`
         : '<p class="empty">You see it after the first fight.</p>'}</section>
@@ -114,41 +164,50 @@ function choose(zone: Zone, i: number) {
 function startFight() {
   const m = save.match!;
   aiTurn(m, 1);
-  const fight = new Fight(m.players[0].table, m.players[1].table, M.roundHp(m.round));
+  const record = recordRound(m.round, [m.players[0].table, m.players[1].table]);
   pick = null;
-  document.body.classList.add('lights-off');
-  let live = true;
-  onLeaveFight = () => { live = false; };
-  playFight(app, fight, foe().name, m.round, save.speed, (s) => { save.speed = s; persist(); }, () => live && results(fight));
+  watch(record, foe().name, (fight) => results(record, fight));
 }
 
-function results(fight: Fight) {
-  const m = save.match!, w = fight.winner;
+function results(record: RoundRecord, fight: Fight) {
+  const m = save.match!, w = record.winner;
+  const opponent = foe();
   M.score(m, w);
   const end = M.matchResult(m);
-  const opponent = foe();
+  // A match started before past games existed has no record yet.
+  (save.game ??= newGame()).rounds.push(record);
   if (end === null) M.nextRound(m);
   else {
     if (end === 0) save.beaten = [...new Set([...save.beaten, `${opponent.id}:${save.level}`])];
-    save.match = null;
+    save.history = archive(save.history, save.game, end);
+    save.match = save.game = null;
   }
   persist();
+  const title = end === 0 ? 'You won the match' : end === 1 ? 'You lost the match' : end === 'draw' ? 'The match is a draw'
+    : w === 0 ? 'You won the round' : w === 1 ? 'You lost the round' : 'Nobody survived';
+  const show = (f: Fight) => {
+    const el = sheet(title, `${m.wins[0]}–${m.wins[1]}, first to ${M.WINS_NEEDED}. The fight took ${Math.round(f.time)}s.`, f,
+      `<button data-watch>Watch again</button>${end === null ? '<button class="go" data-do="next">Next round</button>'
+        : '<button data-do="to-deck">Change deck</button><button class="go" data-do="opponents">Play again</button>'}`);
+    el.querySelector('[data-watch]')!.addEventListener('click', () => watch(record, opponent.name, show));
+  };
+  show(fight);
+}
+
+/** Result panel over a finished fight: title, one line, damage by source, buttons. */
+function sheet(title: string, line: string, fight: Fight, buttons: string): HTMLElement {
   const table = (s: Side) => {
     const rows = Object.entries(fight.sides[s].dealt).sort((a, b) => b[1] - a[1]).slice(0, 5);
     const top = Math.max(1, ...([0, 1] as Side[]).flatMap((x) => Object.values(fight.sides[x].dealt)));
     return `<div><h3>${s === 0 ? 'Your damage' : 'Their damage'}</h3>${rows.map(([k, v]) => `<div class="bar"><i style="--w:${v / top}"></i><span>${k}</span><b>${v}</b></div>`).join('') || '<p>None</p>'}</div>`;
   };
-  const title = end === 0 ? 'You won the match' : end === 1 ? 'You lost the match' : end === 'draw' ? 'The match is a draw'
-    : w === 0 ? 'You won the round' : w === 1 ? 'You lost the round' : 'Nobody survived';
-  const side = document.createElement('div');
-  side.className = 'over';
-  side.innerHTML = `<div class="sheet" role="dialog" aria-label="${title}"><h2>${title}</h2>
-    <p>${m.wins[0]}–${m.wins[1]}, first to ${M.WINS_NEEDED}. The fight took ${Math.round(fight.time)}s.</p>
-    <div class="tallies">${table(0)}${table(1)}</div>
-    <div class="dockrow">${end === null ? '<button class="go" data-do="next">Next round</button>'
-      : `<button data-do="to-deck">Change deck</button><button class="go" data-do="opponents">Play again</button>`}</div></div>`;
-  app.append(side);
-  side.querySelector<HTMLElement>('.go')!.focus();
+  const el = document.createElement('div');
+  el.className = 'over';
+  el.innerHTML = `<div class="sheet" role="dialog" aria-label="${title}"><h2>${title}</h2><p>${line}</p>
+    <div class="tallies">${table(0)}${table(1)}</div><div class="dockrow">${buttons}</div></div>`;
+  app.append(el);
+  (el.querySelector<HTMLElement>('.go') ?? el.querySelector('button'))!.focus();
+  return el;
 }
 
 function help() {
@@ -175,7 +234,7 @@ function render() {
   document.body.classList.remove('lights-off');
   if (screen === 'shop' && !save.match) screen = 'deck';
   const y = scrollY;
-  ({ deck: deckScreen, opponent: opponentScreen, shop: shopScreen })[screen]();
+  ({ deck: deckScreen, opponent: opponentScreen, shop: shopScreen, history: historyScreen })[screen]();
   scrollTo(0, y);
 }
 
@@ -190,11 +249,14 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   less: (el) => changeDeck(el.dataset.id as CardId, -1),
   opponents: () => go('opponent'),
   'to-deck': () => go('deck'),
+  history: () => go('history'),
+  replay: (el) => { const [key, round] = el.dataset.id!.split('.'); replay(key, Number(round)); },
   level: (el) => { save.level = el.dataset.id as Level; persist(); render(); },
   start: (el) => {
     save.foe = el.dataset.id!;
     save.match = M.newMatch([save.deck, foe().deck], crypto.getRandomValues(new Int32Array(1))[0],
       [M.BUDGET, save.level === 'easy' ? EASY_INCOME : M.BUDGET]);
+    save.game = newGame();
     persist(); go('shop');
   },
   pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); },
@@ -209,7 +271,10 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   reroll: () => { M.reroll(save.match!, 0); pick = null; persist(); render(); },
   fight: startFight,
   next: () => go('shop'),
-  quit: () => { if (confirm('Leave this match? It counts as neither a win nor a loss.')) { save.match = null; persist(); go('deck'); } },
+  quit: () => { if (confirm('Leave this match? It counts as neither a win nor a loss, but you can still rewatch its rounds.')) {
+    save.history = archive(save.history, save.game, 'left');
+    save.match = save.game = null; persist(); go('deck');
+  } },
 };
 
 function changeDeck(id: CardId, by: number) {

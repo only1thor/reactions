@@ -4,6 +4,7 @@ import { aiTurn } from '../src/game/ai.ts';
 import { CARD_IDS, CARDS, RECIPES, type CardId } from '../src/game/cards.ts';
 import { PRESETS } from '../src/game/decks.ts';
 import { Fight, type FightEvent, type Table } from '../src/game/fight.ts';
+import { archive, HISTORY_MAX, recordRound, replayFight, stillAccurate, type GameRecord } from '../src/game/history.ts';
 import * as M from '../src/game/match.ts';
 
 const until = (f: Fight, seconds: number) => {
@@ -100,4 +101,21 @@ test('placing onto an occupied slot returns that card to the hand', () => {
   M.place(p, 0, 2); M.place(p, 0, 2);
   assert.equal(p.table[2], 'O');
   assert.deepEqual(p.hand, ['H']);
+});
+
+test('a saved round replays to exactly the same fight, and notices changed cards', () => {
+  const saved = JSON.parse(JSON.stringify(recordRound(4, [['H', 'O', 'Na', 'Xe', 'K', null, 'He'], ['Fe', null, 'C', 'Ti', 'Si', 'Cl', 'U']])));
+  const f = replayFight(saved).run();
+  assert.deepEqual([f.winner, f.ticks, f.sides[0].hp, f.sides[1].hp], [saved.winner, saved.ticks, ...saved.hp]);
+  assert.ok(stillAccurate(saved));
+  assert.ok(!stillAccurate({ ...saved, ticks: saved.ticks + 1 }));
+});
+
+test('history keeps the newest games and skips ones without a fight', () => {
+  const game: GameRecord = { started: 0, foe: 'burn', level: 'easy', result: null, rounds: [recordRound(1, [['H'], ['O']])] };
+  let h: GameRecord[] = archive([], { ...game, rounds: [] }, 'left');
+  assert.equal(h.length, 0);
+  for (let i = 0; i < HISTORY_MAX + 5; i++) h = archive(h, { ...game, started: i }, 1);
+  assert.equal(h.length, HISTORY_MAX);
+  assert.equal(h[0].started, HISTORY_MAX + 4);
 });
