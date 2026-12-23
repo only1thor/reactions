@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { aiTurn } from '../src/game/ai.ts';
+import { CARD_IDS, CARDS, RECIPES, type CardId } from '../src/game/cards.ts';
+import { PRESETS } from '../src/game/decks.ts';
+import { Fight, type FightEvent, type Table } from '../src/game/fight.ts';
+import * as M from '../src/game/match.ts';
+
+const until = (f: Fight, seconds: number) => {
+  const events: (FightEvent & { t: number })[] = [];
+  while (f.time < seconds - 1e-6 && !f.over) for (const e of f.step()) events.push({ ...e, t: f.time });
+  return events;
+};
+
+test('two hydrogen and an oxygen flood the enemy at 4s, and sodium then explodes', () => {
+  const f = new Fight(['H', 'O', 'Na'], [null], 500);
+  const events = until(f, 4.05);
+  const flood = events.find((e) => e.kind === 'flood');
+  assert.equal(flood?.t.toFixed(1), '4.0');
+  assert.ok(events.some((e) => e.kind === 'explode' && e.level === 1));
+  assert.equal(f.sides[1].flood, 0, 'the explosion uses up the water');
+  assert.equal(f.sides[0].beaker.H, 1, 'and gives one hydrogen back');
+  assert.equal(f.sides[0].beaker.Na ?? 0, 0, 'and uses up the sodium');
+});
+
+test('sodium on dry ground stays in the beaker and becomes salt', () => {
+  const events = until(new Fight(['Na', 'Cl'], [null], 500), 5.1);
+  assert.ok(events.some((e) => e.kind === 'reaction' && e.recipe.id === 'salt'));
+});
+
+test('water level stops at 3 and puts out Burn', () => {
+  const f = new Fight(['H', 'H', 'O', 'Mg'], [null], 5000);
+  until(f, 28);
+  assert.equal(f.sides[1].flood, 3);
+  f.sides[1].burn = 9;
+  f.flood(0);
+  assert.equal(f.sides[1].burn, 0);
+});
+
+test('Shield blocks Burn but not Poison', () => {
+  const f = new Fight([null], [null], 100);
+  f.sides[1].shield = 50;
+  f.burn(0, 5); f.poison(0, 5);
+  until(f, 1);
+  assert.equal(f.sides[1].shield, 45);
+  assert.equal(f.sides[1].hp, 95);
+});
+
+test('identical tables always tie, so neither side has an edge', () => {
+  for (const p of PRESETS) {
+    const t = Object.keys(p.deck).slice(0, 7) as Table;
+    const f = new Fight(t, t, 150).run();
+    assert.equal(f.sides[0].hp, f.sides[1].hp, p.id);
+    assert.equal(f.winner, null);
+  }
+});
+
+test('every fight ends, even between two walls of shield', () => {
+  const wall: Table = Array(7).fill('Fe');
+  const f = new Fight(wall, wall, 210).run();
+  assert.ok(f.time < 50);
+});
+
+test('xenon chains and lone cards do not recurse or crash', () => {
+  new Fight(Array(7).fill('Xe'), ['Xe', 'Xe', 'U', 'He', 'Xe'], 200).run();
+  for (const id of CARD_IDS) new Fight([id], [null], 100).run();
+});
+
+test('recipes only use elements that can produce atoms', () => {
+  for (const r of RECIPES) for (const k of Object.keys(r.needs) as CardId[]) assert.ok(CARDS[k].atom, `${r.name}: ${k}`);
+});
+
+test('presets are legal decks, and the limits hold', () => {
+  for (const p of PRESETS) assert.ok(M.isValidDeck(p.deck), p.name);
+  assert.ok(!M.isValidDeck({ H: 3 }));
+  assert.ok(!M.isValidDeck({ H: 4, O: 3, Na: 3, K: 3 }));
+});
+
+test('no card is lost or duplicated over whole matches, and nobody overspends', () => {
+  for (let i = 0; i < PRESETS.length; i++) {
+    const decks: [M.Deck, M.Deck] = [PRESETS[i].deck, PRESETS[(i + 3) % PRESETS.length].deck];
+    const m = M.newMatch(decks, i);
+    for (;;) {
+      aiTurn(m, 0); aiTurn(m, 1);
+      m.players.forEach((p, s) => {
+        const all = [...p.pile, ...p.discard, ...p.draw, ...p.hand, ...p.table].filter(Boolean).sort();
+        assert.deepEqual(all, M.deckList(decks[s]).sort());
+        assert.ok(p.budget >= 0 && p.hand.length <= M.HAND_MAX && p.table.length === M.SLOTS);
+      });
+      M.score(m, new Fight(m.players[0].table, m.players[1].table, M.roundHp(m.round)).run().winner);
+      if (M.matchResult(m) !== null) break;
+      M.nextRound(m);
+    }
+  }
+});
+
+test('placing onto an occupied slot returns that card to the hand', () => {
+  const m = M.newMatch([PRESETS[0].deck, PRESETS[1].deck], 1), p = m.players[0];
+  p.hand = ['H', 'O'];
+  M.place(p, 0, 2); M.place(p, 0, 2);
+  assert.equal(p.table[2], 'O');
+  assert.deepEqual(p.hand, ['H']);
+});

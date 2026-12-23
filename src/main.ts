@@ -1,0 +1,233 @@
+import '@fontsource-variable/archivo/wdth.css';
+import './style.css';
+import { aiTurn } from './game/ai.ts';
+import { CARD_IDS, CARDS, type CardId } from './game/cards.ts';
+import { PRESETS } from './game/decks.ts';
+import { DECAY_START, Fight, type Side } from './game/fight.ts';
+import * as M from './game/match.ts';
+import { playFight } from './ui/fight-view.ts';
+import { atom, details, tile } from './ui/tile.ts';
+
+type Zone = 'draw' | 'hand' | 'table' | 'foe';
+type Level = 'easy' | 'normal';
+interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean }
+
+const KEY = 'elements-v1';
+const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false };
+let save: Save = fresh;
+try { save = { ...fresh, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }; } catch { /* unreadable save: start over */ }
+const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode: play without saving */ } };
+
+const app = document.getElementById('app')!;
+/** The easy opponent gets this much less budget per round. */
+const EASY_INCOME = M.BUDGET - 2;
+
+let screen: 'deck' | 'opponent' | 'shop' = save.match ? 'shop' : 'deck';
+let deckPick: CardId | null = null;
+let pick: { zone: Zone; i: number } | null = null;
+let onLeaveFight: (() => void) | null = null;
+
+const foe = () => PRESETS.find((p) => p.id === save.foe) ?? PRESETS[0];
+
+// --- Deck builder -----------------------------------------------------------
+
+function deckScreen() {
+  const size = M.deckSize(save.deck);
+  const problem = size < M.DECK_MIN ? `Add ${M.DECK_MIN - size} more` : size > M.DECK_MAX ? `Remove ${size - M.DECK_MAX}` : '';
+  app.innerHTML = `<div class="page deck">
+    <header class="top"><h1>Elements</h1><button class="plain" data-do="help">How to play</button></header>
+    <p class="lead">Build a deck of ${M.DECK_MIN} to ${M.DECK_MAX} cards, up to ${M.MAX_COPIES} of each. A small deck finds its combos sooner. A big one never runs out of options.</p>
+    <div class="starters"><span>Start from</span>${PRESETS.map((p) => `<button data-do="preset" data-id="${p.id}">${p.name}</button>`).join('')}<button data-do="clear">Empty</button></div>
+    <div class="collection">${CARD_IDS.map((id) => {
+      const n = save.deck[id] ?? 0;
+      return `<div class="entry${n ? '' : ' none'}">${tile(id, { cost: true, selected: deckPick === id, attrs: `data-do="inspect" data-id="${id}"`, label: ` ${n} in deck.` })}
+        <div class="step"><button data-do="less" data-id="${id}" aria-label="Remove one ${CARDS[id].name}"${n ? '' : ' disabled'}>−</button><b>${n}</b>
+        <button data-do="more" data-id="${id}" aria-label="Add one ${CARDS[id].name}"${n >= M.MAX_COPIES || size >= M.DECK_MAX ? ' disabled' : ''}>+</button></div></div>`;
+    }).join('')}</div>
+    <footer class="dock">${deckPick ? `<div class="info">${details(deckPick, CARD_IDS.filter((c) => save.deck[c]))}</div>` : ''}
+      <div class="dockrow"><div class="gauge" style="--n:${size / M.DECK_MAX};--min:${M.DECK_MIN / M.DECK_MAX}"><i></i><span>${size} cards</span></div>
+      <button class="go" data-do="opponents"${problem ? ' disabled' : ''}>${problem || 'Choose opponent'}</button></div></footer></div>`;
+}
+
+function opponentScreen() {
+  app.innerHTML = `<div class="page">
+    <header class="top"><button class="plain" data-do="to-deck">Back to deck</button></header>
+    <h2>Choose an opponent</h2>
+    <div class="toggle" role="group" aria-label="Difficulty">
+      ${(['easy', 'normal'] as Level[]).map((l) => `<button data-do="level" data-id="${l}" aria-pressed="${save.level === l}">${l === 'easy' ? 'Easy' : 'Normal'}</button>`).join('')}
+      <span>${save.level === 'easy' ? `Opponent gets ${EASY_INCOME} budget a round to your ${M.BUDGET}.` : 'Same budget for both of you.'}</span></div>
+    <div class="foes">${PRESETS.map((p) => `<button class="foe" data-do="start" data-id="${p.id}">
+      <span class="minis">${(Object.entries(p.deck) as [CardId, number][]).filter(([, n]) => n > 1).slice(0, 4).map(([id]) => atom(id)).join('')}</span>
+      <span><b>${p.name}</b>${p.blurb}</span>${save.beaten.includes(`${p.id}:${save.level}`) ? '<em>Beaten</em>' : ''}</button>`).join('')}</div></div>`;
+}
+
+// --- Shop -------------------------------------------------------------------
+
+function shopScreen() {
+  const m = save.match!, p = m.players[0];
+  const at = pick && ({ draw: p.draw, hand: p.hand, table: p.table, foe: m.seen[1] }[pick.zone][pick.i] ?? null);
+  if (!at) pick = null;
+  const sel = (zone: Zone, i: number) => pick?.zone === zone && pick.i === i;
+  const attrs = (zone: Zone, i: number) => `data-do="pick" data-zone="${zone}" data-i="${i}"`;
+  const target = pick?.zone === 'hand' || pick?.zone === 'table';
+  const slots = p.table.map((id, i) => id
+    ? tile(id, { small: true, selected: sel('table', i), attrs: attrs('table', i), label: ` Slot ${i + 1}.` })
+    : `<button class="slot${target ? ' open' : ''}" ${attrs('table', i)} aria-label="Empty slot ${i + 1}"></button>`).join('');
+  const scouted = m.seen[1].some(Boolean);
+
+  let action = '';
+  if (pick?.zone === 'draw') {
+    const id = at!, ok = M.canBuy(p, pick.i);
+    action = `<button class="go" data-do="buy"${ok ? '' : ' disabled'}>${p.hand.length >= M.HAND_MAX ? 'Hand is full' : CARDS[id].cost > p.budget ? `Costs ${CARDS[id].cost}` : `Buy for ${CARDS[id].cost}`}</button>`;
+  } else if (pick?.zone === 'hand') {
+    action = `<span class="hint">Tap a slot to place it</span><button data-do="recycle">Return to deck${M.refund(at!) ? ` for ${M.refund(at!)}` : ''}</button>`;
+  } else if (pick?.zone === 'table') {
+    action = `<span class="hint">Tap another slot to swap</span><button data-do="pickup"${p.hand.length >= M.HAND_MAX ? ' disabled' : ''}>Take back to hand</button>`;
+  }
+
+  app.innerHTML = `<div class="page shop">
+    <header class="top"><div><b>Round ${m.round}</b> vs ${foe().name}</div><div class="score" aria-label="You ${m.wins[0]}, opponent ${m.wins[1]}, first to ${M.WINS_NEEDED}">
+      ${m.wins[0]}<small>–</small>${m.wins[1]}</div><button class="plain" data-do="quit">Leave</button></header>
+    <section><h2>${scouted ? 'Their table last round' : 'Their table'}</h2>
+      ${scouted ? `<div class="row">${m.seen[1].map((id, i) => id ? tile(id, { small: true, selected: sel('foe', i), attrs: attrs('foe', i) }) : '<div class="slot"></div>').join('')}</div>`
+        : '<p class="empty">You see it after the first fight.</p>'}</section>
+    <section class="market"><h2>Draw<span class="budget"><b>${p.budget}</b> to spend</span>
+      <button data-do="reroll"${p.budget < M.REROLL_COST ? ' disabled' : ''}>New draw for ${M.REROLL_COST}</button></h2>
+      <div class="draw">${p.draw.map((id, i) => id ? tile(id, { cost: true, selected: sel('draw', i), disabled: CARDS[id].cost > p.budget, attrs: attrs('draw', i) }) : '<div class="slot sold"></div>').join('')}</div></section>
+    <section><h2>Your table</h2><div class="row mine">${slots}</div></section>
+    <section><h2>Hand <small>${p.hand.length} of ${M.HAND_MAX}</small></h2>
+      <div class="row hand">${p.hand.map((id, i) => tile(id, { small: true, selected: sel('hand', i), attrs: attrs('hand', i) })).join('') || '<p class="empty">Cards you buy land here.</p>'}</div></section>
+    <footer class="dock">${at ? `<div class="info">${details(at, p.table)}</div>` : ''}
+      <div class="dockrow">${action || '<span class="hint">Tap a card to see what it does</span>'}
+      <button class="go fightgo" data-do="fight"${p.table.some(Boolean) ? '' : ' disabled'}>Fight</button></div></footer></div>`;
+}
+
+function choose(zone: Zone, i: number) {
+  const p = save.match!.players[0];
+  if (zone === 'table' && pick?.zone === 'hand') { M.place(p, pick.i, i); pick = null; persist(); return; }
+  if (zone === 'table' && pick?.zone === 'table' && pick.i !== i) { M.swapSlots(p, pick.i, i); pick = null; persist(); return; }
+  pick = pick?.zone === zone && pick.i === i ? null : { zone, i };
+}
+
+// --- Fight and results ------------------------------------------------------
+
+function startFight() {
+  const m = save.match!;
+  aiTurn(m, 1);
+  const fight = new Fight(m.players[0].table, m.players[1].table, M.roundHp(m.round));
+  pick = null;
+  document.body.classList.add('lights-off');
+  let live = true;
+  onLeaveFight = () => { live = false; };
+  playFight(app, fight, foe().name, m.round, save.speed, (s) => { save.speed = s; persist(); }, () => live && results(fight));
+}
+
+function results(fight: Fight) {
+  const m = save.match!, w = fight.winner;
+  M.score(m, w);
+  const end = M.matchResult(m);
+  const opponent = foe();
+  if (end === null) M.nextRound(m);
+  else {
+    if (end === 0) save.beaten = [...new Set([...save.beaten, `${opponent.id}:${save.level}`])];
+    save.match = null;
+  }
+  persist();
+  const table = (s: Side) => {
+    const rows = Object.entries(fight.sides[s].dealt).sort((a, b) => b[1] - a[1]).slice(0, 5);
+    const top = Math.max(1, ...([0, 1] as Side[]).flatMap((x) => Object.values(fight.sides[x].dealt)));
+    return `<div><h3>${s === 0 ? 'Your damage' : 'Their damage'}</h3>${rows.map(([k, v]) => `<div class="bar"><i style="--w:${v / top}"></i><span>${k}</span><b>${v}</b></div>`).join('') || '<p>None</p>'}</div>`;
+  };
+  const title = end === 0 ? 'You won the match' : end === 1 ? 'You lost the match' : end === 'draw' ? 'The match is a draw'
+    : w === 0 ? 'You won the round' : w === 1 ? 'You lost the round' : 'Nobody survived';
+  const side = document.createElement('div');
+  side.className = 'over';
+  side.innerHTML = `<div class="sheet" role="dialog" aria-label="${title}"><h2>${title}</h2>
+    <p>${m.wins[0]}–${m.wins[1]}, first to ${M.WINS_NEEDED}. The fight took ${Math.round(fight.time)}s.</p>
+    <div class="tallies">${table(0)}${table(1)}</div>
+    <div class="dockrow">${end === null ? '<button class="go" data-do="next">Next round</button>'
+      : `<button data-do="to-deck">Change deck</button><button class="go" data-do="opponents">Play again</button>`}</div></div>`;
+  app.append(side);
+  side.querySelector<HTMLElement>('.go')!.focus();
+}
+
+function help() {
+  const d = document.createElement('dialog');
+  d.className = 'sheet help';
+  d.innerHTML = `<h2 tabindex="-1" autofocus>How to play</h2>
+    <ol><li><b>Buy.</b> Each round you draw ${M.DRAW} cards from your deck and get ${M.BUDGET} budget. Up to ${M.CARRY_MAX} unspent budget carries over.</li>
+    <li><b>Arrange.</b> Place up to ${M.SLOTS} cards on your table. They stay there between rounds. Helium and xenon act on the cards next to them, so order matters.</li>
+    <li><b>Fight.</b> Cards activate by themselves on their cooldowns. First to win ${M.WINS_NEEDED} rounds takes the match.</li></ol>
+    <h3>Reactions</h3><p>Every time a card activates it conjures its element into your beaker. As soon as the beaker holds a recipe, it reacts and uses those atoms up. Noble gases never react.</p>
+    <h3>Water and sodium</h3><p>Hydrogen and oxygen flood the enemy side, up to level 3, which slows their cards. Sodium or potassium landing on a flooded enemy explodes and uses up all the water. The higher the water, the bigger the blast.</p>
+    <h3>Shield, Burn and Poison</h3><p><b>Shield</b> absorbs damage. <b>Burn</b> hurts every second and fades; Shield blocks it and water puts it out. <b>Poison</b> hurts every second, doesn't fade and ignores Shield.</p>
+    <p>After ${DECAY_START} seconds both sides decay, so every fight ends.</p>
+    <form method="dialog"><button class="go">Got it</button></form>`;
+  document.body.append(d);
+  d.addEventListener('close', () => { d.remove(); save.seenHelp = true; persist(); });
+  d.showModal();
+}
+
+// --- Wiring -----------------------------------------------------------------
+
+function render() {
+  onLeaveFight?.(); onLeaveFight = null;
+  document.body.classList.remove('lights-off');
+  if (screen === 'shop' && !save.match) screen = 'deck';
+  const y = scrollY;
+  ({ deck: deckScreen, opponent: opponentScreen, shop: shopScreen })[screen]();
+  scrollTo(0, y);
+}
+
+function go(to: typeof screen) { screen = to; pick = null; deckPick = null; render(); scrollTo(0, 0); }
+
+const actions: Record<string, (el: HTMLElement) => void> = {
+  help,
+  preset: (el) => { save.deck = { ...PRESETS.find((p) => p.id === el.dataset.id)!.deck }; persist(); render(); },
+  clear: () => { save.deck = {}; persist(); render(); },
+  inspect: (el) => { const id = el.dataset.id as CardId; deckPick = deckPick === id ? null : id; render(); },
+  more: (el) => changeDeck(el.dataset.id as CardId, 1),
+  less: (el) => changeDeck(el.dataset.id as CardId, -1),
+  opponents: () => go('opponent'),
+  'to-deck': () => go('deck'),
+  level: (el) => { save.level = el.dataset.id as Level; persist(); render(); },
+  start: (el) => {
+    save.foe = el.dataset.id!;
+    save.match = M.newMatch([save.deck, foe().deck], crypto.getRandomValues(new Int32Array(1))[0],
+      [M.BUDGET, save.level === 'easy' ? EASY_INCOME : M.BUDGET]);
+    persist(); go('shop');
+  },
+  pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); },
+  buy: () => {
+    const p = save.match!.players[0];
+    // Select the bought card straight away, so the next tap on a slot places it.
+    if (pick && M.buy(p, pick.i)) pick = { zone: 'hand', i: p.hand.length - 1 };
+    persist(); render();
+  },
+  recycle: () => { if (pick) M.recycleFromHand(save.match!.players[0], pick.i); pick = null; persist(); render(); },
+  pickup: () => { if (pick) M.pickUp(save.match!.players[0], pick.i); pick = null; persist(); render(); },
+  reroll: () => { M.reroll(save.match!, 0); pick = null; persist(); render(); },
+  fight: startFight,
+  next: () => go('shop'),
+  quit: () => { if (confirm('Leave this match? It counts as neither a win nor a loss.')) { save.match = null; persist(); go('deck'); } },
+};
+
+function changeDeck(id: CardId, by: number) {
+  save.deck[id] = Math.max(0, Math.min(M.MAX_COPIES, (save.deck[id] ?? 0) + by));
+  if (!save.deck[id]) delete save.deck[id];
+  deckPick = id;
+  persist(); render();
+}
+
+app.addEventListener('click', (e) => {
+  const el = (e.target as HTMLElement).closest<HTMLElement>('[data-do]');
+  if (!el || (el as HTMLButtonElement).disabled) return;
+  const again = `[data-do="${el.dataset.do}"]${el.dataset.id ? `[data-id="${el.dataset.id}"]` : ''}${el.dataset.zone ? `[data-zone="${el.dataset.zone}"][data-i="${el.dataset.i}"]` : ''}`;
+  actions[el.dataset.do!]?.(el);
+  // Screens are redrawn on each change, so put keyboard focus back where it was.
+  if (!app.contains(document.activeElement)) app.querySelector<HTMLElement>(again)?.focus({ preventScroll: true });
+});
+
+render();
+if (!save.seenHelp) help();
+if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
