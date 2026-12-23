@@ -2,6 +2,7 @@
  * Balance report: AI against AI, using the real rules.
  *   node tools/balance.ts [matches per pairing]     preset round robin
  *   node tools/balance.ts search [seconds]          hunt for decks that beat the field, then for counters to them
+ *   node tools/balance.ts shared [drafts]           shared deck mode: AI drafts, then plays itself
  */
 import { availableParallelism } from 'node:os';
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
@@ -9,15 +10,16 @@ import { fileURLToPath } from 'node:url';
 import { aiTurn } from '../src/game/ai.ts';
 import { CARD_IDS, type CardId } from '../src/game/cards.ts';
 import { PRESETS } from '../src/game/decks.ts';
+import { draftDeck, newDraft, newTaste, pick as add, rivalPick, turn } from '../src/game/draft.ts';
 import { Fight } from '../src/game/fight.ts';
 import { DECK_MAX, DECK_MIN, MAX_COPIES, deckSize, matchResult, newMatch, nextRound, roundHp, score, type Deck } from '../src/game/match.ts';
 import { next, type Rng } from '../src/game/rng.ts';
 
 interface Job { a: Deck; b: Deck; games: number; seed: number }
-interface Result { points: number; rounds: number; seconds: number; fights: number; used: Partial<Record<CardId, [number, number]>> }
+interface Result { points: number; rounds: number; seconds: number; fights: number; ties: number; used: Partial<Record<CardId, [number, number]>> }
 
 function play(job: Job): Result {
-  const r: Result = { points: 0, rounds: 0, seconds: 0, fights: 0, used: {} };
+  const r: Result = { points: 0, rounds: 0, seconds: 0, fights: 0, ties: 0, used: {} };
   for (let g = 0; g < job.games; g++) {
     const m = newMatch([job.a, job.b], job.seed + g * 7919);
     let result = null;
@@ -25,6 +27,7 @@ function play(job: Job): Result {
       aiTurn(m, 0); aiTurn(m, 1);
       const f = new Fight(m.players[0].table, m.players[1].table, roundHp(m.round), false).run();
       r.seconds += f.time; r.fights++;
+      if (f.winner === null) r.ties++;
       score(m, f.winner);
       result = matchResult(m);
       if (result !== null) break;
@@ -56,7 +59,21 @@ if (!isMainThread) {
   });
   const pct = (x: number) => `${Math.round(x * 100)}`.padStart(4);
 
-  if (process.argv[2] !== 'search') {
+  if (process.argv[2] === 'shared') {
+    const drafts = Number(process.argv[3] ?? 200);
+    const jobs = Array.from({ length: drafts }, (_, i): Job => {
+      const d = newDraft(i * 7717 + 1), other = newTaste(d.rng);
+      for (let who = turn(d); who !== null; who = turn(d)) add(d, rivalPick(d, who === 1 ? d.taste : other));
+      return { a: draftDeck(d), b: draftDeck(d), games: 4, seed: i * 1000 };
+    });
+    const res = await runAll(jobs);
+    const sum = (k: 'points' | 'rounds' | 'seconds' | 'fights' | 'ties') => res.reduce((a, r) => a + r[k], 0);
+    console.log(`${drafts} drafts, 4 matches each. First side scores ${pct(sum('points') / drafts / 4)}% (50 is fair)`);
+    console.log(`${pct(sum('ties') / sum('fights'))}% tied rounds, ${(sum('rounds') / drafts / 4).toFixed(1)} rounds per match, ${(sum('seconds') / sum('fights')).toFixed(1)}s per fight`);
+    console.log(`${new Set(jobs.map((j) => JSON.stringify(Object.entries(j.a).sort()))).size} different decks`);
+    const copies = CARD_IDS.map((c) => `${c} ${(jobs.reduce((a, j) => a + (j.a[c] ?? 0), 0) / drafts).toFixed(1)}`);
+    console.log('Average copies: ' + copies.join('  '));
+  } else if (process.argv[2] !== 'search') {
     const games = Number(process.argv[2] ?? 60);
     const n = PRESETS.length;
     const pairs = PRESETS.flatMap((_, i) => PRESETS.slice(i + 1).map((_, k) => [i, i + 1 + k] as const));

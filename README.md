@@ -25,6 +25,7 @@ npm run build      # type check and build to dist/
 - `src/game/fight.ts`: the fight engine. Deterministic, with no UI.
 - `src/game/match.ts`: deck limits, budget, drawing and scoring.
 - `src/game/history.ts`: past games. Rounds are saved as the two tables and replayed through the engine.
+- `src/game/draft.ts`: shared deck mode, including how the rival drafts.
 - `src/game/ai.ts`: the opponent, which picks cards by simulating fights.
 - `src/game/decks.ts`: opponent and starter decks.
 - `src/ui/`, `src/main.ts`: screens and fight animation.
@@ -35,6 +36,7 @@ The goal is that no deck is best: every strong deck should have a counter. After
 
 ```
 npm run balance              # preset decks against each other, about 20 seconds
+npm run balance -- shared    # shared deck mode: fairness and ties, a few seconds
 npm run balance -- search    # hunts for decks that beat the field, then for their counters, about a minute
 ```
 

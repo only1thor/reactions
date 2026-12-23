@@ -49,7 +49,7 @@ export class Fight {
   sides: [SideState, SideState];
   ticks = 0;
   over = false;
-  /** null while running or when both fall together. */
+  /** null while running, or for an exact tie. */
   winner: Side | null = null;
   events: FightEvent[] = [];
   /** Which sides were flooded when this tick began. */
@@ -85,7 +85,8 @@ export class Fight {
     const [a, b] = this.sides;
     if (a.hp <= 0 || b.hp <= 0) {
       this.over = true;
-      this.winner = a.hp > 0 ? 0 : b.hp > 0 ? 1 : null;
+      // If both fall in the same tick, the one with more health left (less overkill) wins.
+      this.winner = a.hp > b.hp ? 0 : b.hp > a.hp ? 1 : null;
     }
     return this.events;
   }

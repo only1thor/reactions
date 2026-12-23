@@ -3,6 +3,7 @@ import './style.css';
 import { aiTurn } from './game/ai.ts';
 import { CARD_IDS, CARDS, type CardId } from './game/cards.ts';
 import { PRESETS } from './game/decks.ts';
+import { draftDeck, newDraft, pick as addPick, pickedBy, PICKS_EACH, rivalPick, turn, type Draft } from './game/draft.ts';
 import { DECAY_START, Fight, type Side } from './game/fight.ts';
 import { archive, recordRound, replayFight, stillAccurate, tally, type GameRecord, type RoundRecord } from './game/history.ts';
 import * as M from './game/match.ts';
@@ -11,10 +12,10 @@ import { atom, details, LOGO, tile } from './ui/tile.ts';
 
 type Zone = 'draw' | 'hand' | 'table' | 'foe';
 type Level = 'easy' | 'normal';
-interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean; game: GameRecord | null; history: GameRecord[] }
+interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean; game: GameRecord | null; history: GameRecord[]; draft: Draft | null }
 
 const KEY = 'elements-v1';
-const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false, game: null, history: [] };
+const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false, game: null, history: [], draft: null };
 let save: Save = fresh;
 try { save = { ...fresh, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }; } catch { /* unreadable save: start over */ }
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode: play without saving */ } };
@@ -23,12 +24,15 @@ const app = document.getElementById('app')!;
 /** The easy opponent gets this much less budget per round. */
 const EASY_INCOME = M.BUDGET - 2;
 
-let screen: 'deck' | 'opponent' | 'shop' | 'history' = save.match ? 'shop' : 'deck';
+let screen: 'deck' | 'opponent' | 'shop' | 'history' | 'draft' = save.match ? 'shop' : 'deck';
 let deckPick: CardId | null = null;
 let pick: { zone: Zone; i: number } | null = null;
 let onLeaveFight: (() => void) | null = null;
 
-const foeNamed = (id: string) => PRESETS.find((p) => p.id === id) ?? PRESETS[0];
+/** Opponent id for shared deck matches, where the deck comes from the draft. */
+const SHARED = 'shared';
+const foeNamed = (id: string): { id: string; name: string } =>
+  id === SHARED ? { id, name: 'Rival' } : PRESETS.find((p) => p.id === id) ?? PRESETS[0];
 const foe = () => foeNamed(save.foe);
 const newGame = (): GameRecord => ({ started: Date.now(), foe: save.foe, level: save.level, result: null, rounds: [] });
 
@@ -40,6 +44,8 @@ function deckScreen() {
   app.innerHTML = `<div class="page deck">
     <header class="top title">${LOGO}<nav><button class="plain" data-do="history">Past games</button><button class="plain" data-do="help">How to play</button></nav></header>
     <p class="lead">Build a deck of ${M.DECK_MIN} to ${M.DECK_MAX} cards, up to ${M.MAX_COPIES} of each. A small deck finds its combos sooner. A big one never runs out of options.</p>
+    <button class="foe shared" data-do="draft"><span><b>${save.draft ? 'Continue your shared deck draft' : 'Play a shared deck match'}</b>Take turns with a rival adding cards, ${PICKS_EACH} each. Then you both play the same deck.</span>${save.beaten.some((b) => b.startsWith(SHARED)) ? '<em>Beaten</em>' : ''}</button>
+    <h2>Or build your own</h2>
     <div class="starters"><span>Start from</span>${PRESETS.map((p) => `<button data-do="preset" data-id="${p.id}">${p.name}</button>`).join('')}<button data-do="clear">Empty</button></div>
     <div class="collection">${CARD_IDS.map((id) => {
       const n = save.deck[id] ?? 0;
@@ -52,13 +58,60 @@ function deckScreen() {
       <button class="go" data-do="opponents"${problem ? ' disabled' : ''}>${problem || 'Choose opponent'}</button></div></footer></div>`;
 }
 
+const levelToggle = () => `<div class="toggle" role="group" aria-label="Difficulty">
+  ${(['easy', 'normal'] as Level[]).map((l) => `<button data-do="level" data-id="${l}" aria-pressed="${save.level === l}">${l === 'easy' ? 'Easy' : 'Normal'}</button>`).join('')}
+  <span>${save.level === 'easy' ? `Opponent gets ${EASY_INCOME} budget a round to your ${M.BUDGET}.` : 'Same budget for both of you.'}</span></div>`;
+
+// --- Shared deck draft ------------------------------------------------------
+
+function draftScreen() {
+  const d = save.draft!, deck = draftDeck(d), done = turn(d) === null;
+  const mine = d.picks.filter((_, i) => pickedBy(d, i) === 0).length;
+  const last = d.picks.length - 1;
+  const row = (s: Side, name: string) => {
+    const cards = d.picks.map((id, i) => ({ id, i })).filter((x) => pickedBy(d, x.i) === s);
+    return `<div class="picks"><span>${name}</span>${Array.from({ length: PICKS_EACH }, (_, k) => cards[k]
+      ? `<i class="${s === 1 && cards[k].i >= last - 1 && !done || cards[k].i === last ? 'new' : ''}">${atom(cards[k].id)}</i>` : '<i></i>').join('')}</div>`;
+  };
+  const theirs = d.picks.filter((_, i) => pickedBy(d, i) === 1).at(-1);
+  const said = theirs ? `Your rival added ${CARDS[theirs].name}.` : d.first === 0 ? 'You go first.' : '';
+  app.innerHTML = `<div class="page draft">
+    <header class="top"><button class="plain" data-do="to-deck">Back</button><button class="plain" data-do="redraft"${d.picks.length > 1 ? '' : ' disabled'}>Start over</button></header>
+    <h2>${done ? 'Your shared deck' : `Your pick, ${mine + 1} of ${PICKS_EACH}`}</h2>
+    <p class="lead" aria-live="polite">${said} ${done ? 'You each get your own copy, shuffled separately.' : 'Whatever you add, your rival gets too, so pick cards you can use better.'}</p>
+    <div class="pickrows">${row(0, 'You')}${row(1, 'Rival')}</div>
+    ${levelToggle()}
+    <div class="collection">${CARD_IDS.map((id) => {
+      const n = deck[id] ?? 0;
+      return `<div class="entry${n ? '' : ' none'}">${tile(id, { cost: true, selected: deckPick === id, attrs: `data-do="inspect" data-id="${id}"`, label: ` ${n} in the shared deck.` })}
+        <div class="count">${n} of ${M.MAX_COPIES}</div></div>`;
+    }).join('')}</div>
+    <footer class="dock">${deckPick ? `<div class="info">${details(deckPick, d.picks)}</div>` : ''}
+      <div class="dockrow">${done ? '<span class="hint">All 20 cards are in</span><button class="go" data-do="start-shared">Start match</button>'
+        : deckPick ? `<span></span><button class="go" data-do="draft-pick"${(deck[deckPick] ?? 0) >= M.MAX_COPIES ? ' disabled' : ''}>${(deck[deckPick] ?? 0) >= M.MAX_COPIES ? `Already ${M.MAX_COPIES} in` : `Add ${CARDS[deckPick].name}`}</button>`
+        : '<span class="hint">Tap a card to see what it does</span>'}</div></footer></div>`;
+}
+
+const seed = () => crypto.getRandomValues(new Int32Array(1))[0];
+
+function startDraft() {
+  save.draft = newDraft(seed());
+  if (turn(save.draft) === 1) addPick(save.draft, rivalPick(save.draft));
+  persist(); go('draft');
+}
+
+function startMatch(foeId: string, decks: [M.Deck, M.Deck]) {
+  save.foe = foeId;
+  save.match = M.newMatch(decks, seed(), [M.BUDGET, save.level === 'easy' ? EASY_INCOME : M.BUDGET]);
+  save.game = newGame();
+  persist(); go('shop');
+}
+
 function opponentScreen() {
   app.innerHTML = `<div class="page">
     <header class="top"><button class="plain" data-do="to-deck">Back to deck</button></header>
     <h2>Choose an opponent</h2>
-    <div class="toggle" role="group" aria-label="Difficulty">
-      ${(['easy', 'normal'] as Level[]).map((l) => `<button data-do="level" data-id="${l}" aria-pressed="${save.level === l}">${l === 'easy' ? 'Easy' : 'Normal'}</button>`).join('')}
-      <span>${save.level === 'easy' ? `Opponent gets ${EASY_INCOME} budget a round to your ${M.BUDGET}.` : 'Same budget for both of you.'}</span></div>
+    ${levelToggle()}
     <div class="foes">${PRESETS.map((p) => `<button class="foe" data-do="start" data-id="${p.id}">
       <span class="minis">${(Object.entries(p.deck) as [CardId, number][]).filter(([, n]) => n > 1).slice(0, 4).map(([id]) => atom(id)).join('')}</span>
       <span><b>${p.name}</b>${p.blurb}</span>${save.beaten.includes(`${p.id}:${save.level}`) ? '<em>Beaten</em>' : ''}</button>`).join('')}</div></div>`;
@@ -81,7 +134,7 @@ function historyScreen() {
     ${save.history.length ? '' : '<p class="lead">No games yet. Matches you play are kept here so you can watch every round again.</p>'}
     <div class="games">${save.history.map((g, gi) => {
       const [a, b] = tally(g);
-      return `<section class="game"><h3>${outcome(g)} ${a}–${b} <span>vs ${foeNamed(g.foe).name}, ${g.level === 'easy' ? 'Easy' : 'Normal'}</span></h3>
+      return `<section class="game"><h3>${outcome(g)} ${a}–${b} <span>vs ${foeNamed(g.foe).name}, ${g.level === 'easy' ? 'Easy' : 'Normal'}${g.foe === SHARED ? ', shared deck' : ''}</span></h3>
         <time>${date.format(g.started)}</time>
         <div class="rounds">${roundButtons(g, `${gi}`)}</div></section>`;
     }).join('')}</div></div>`;
@@ -103,8 +156,8 @@ function replay(key: string, ri: number) {
   if (!g || !r) return;
   watch(r, foeNamed(g.foe).name, (fight) => {
     const next = g.rounds[ri + 1];
-    sheet(`Round ${r.round}: ${r.winner === 0 ? 'you won' : r.winner === 1 ? 'you lost' : 'nobody survived'}`,
-      stillAccurate(r) ? `The fight took ${Math.round(fight.time)}s.` : 'Cards have changed since this game, so the replay no longer matches how it was played.',
+    sheet(`Round ${r.round}: ${r.winner === 0 ? 'you won' : r.winner === 1 ? 'you lost' : 'an exact tie'}`,
+      stillAccurate(r) ? verdict(fight) : 'The cards or rules have changed since this game, so the replay no longer matches how it was played.',
       fight, `<button data-do="${live ? 'next' : 'history'}">${live ? 'Back to match' : 'Past games'}</button><button data-do="replay" data-id="${key}.${ri}">Replay</button>
         ${next ? `<button class="go" data-do="replay" data-id="${key}.${ri + 1}">Round ${next.round}</button>` : ''}`);
   });
@@ -219,14 +272,21 @@ function results(record: RoundRecord, fight: Fight) {
   }
   persist();
   const title = end === 0 ? 'You won the match' : end === 1 ? 'You lost the match' : end === 'draw' ? 'The match is a draw'
-    : w === 0 ? 'You won the round' : w === 1 ? 'You lost the round' : 'Nobody survived';
+    : w === 0 ? 'You won the round' : w === 1 ? 'You lost the round' : 'An exact tie';
   const show = (f: Fight) => {
-    const el = sheet(title, `${m.wins[0]}–${m.wins[1]}, first to ${M.WINS_NEEDED}. The fight took ${Math.round(f.time)}s.`, f,
+    const el = sheet(title, `${m.wins[0]}–${m.wins[1]}, first to ${M.WINS_NEEDED}. ${verdict(f)}`, f,
       `<button data-watch>Watch again</button>${end === null ? '<button class="go" data-do="next">Next round</button>'
-        : '<button data-do="to-deck">Change deck</button><button class="go" data-do="opponents">Play again</button>'}`);
+        : `<button data-do="to-deck">${opponent.id === SHARED ? 'Home' : 'Change deck'}</button><button class="go" data-do="${opponent.id === SHARED ? 'draft' : 'opponents'}">${opponent.id === SHARED ? 'New draft' : 'Play again'}</button>`}`);
     el.querySelector('[data-watch]')!.addEventListener('click', () => watch(record, opponent.name, show));
   };
   show(fight);
+}
+
+/** How the fight ended, including why someone won when both fell. */
+function verdict(f: Fight): string {
+  const took = `The fight took ${Math.round(f.time)}s.`, gap = f.sides[0].hp - f.sides[1].hp;
+  if (Math.max(f.sides[0].hp, f.sides[1].hp) > 0) return took;
+  return `${took} You both fell at once${gap ? `, and ${gap > 0 ? 'you were' : 'they were'} ${Math.abs(gap)} health ahead` : ' with exactly equal health'}.`;
 }
 
 /** Result panel over a finished fight: title, one line, damage by source, buttons. */
@@ -255,7 +315,8 @@ function help() {
     <h3>Reactions</h3><p>Every time a card activates it conjures its element into your beaker. As soon as the beaker holds a recipe, it reacts and uses those atoms up. Noble gases never react.</p>
     <h3>Water and sodium</h3><p>Hydrogen and oxygen flood the enemy side, up to level 3, which slows their cards. Sodium or potassium landing on a flooded enemy explodes and uses up all the water. The higher the water, the bigger the blast.</p>
     <h3>Shield, Burn and Poison</h3><p><b>Shield</b> absorbs damage. <b>Burn</b> hurts every second and fades; Shield blocks it and water puts it out. <b>Poison</b> hurts every second, doesn't fade and ignores Shield.</p>
-    <p>After ${DECAY_START} seconds both sides decay, so every fight ends.</p>
+    <p>After ${DECAY_START} seconds both sides decay, so every fight ends. If you both fall at once, whoever has more health left wins the round.</p>
+    <h3>Shared deck</h3><p>You and a rival take turns adding cards, ${PICKS_EACH} each, up to ${M.MAX_COPIES} of a kind. Then you both play your own copy of that deck.</p>
     <form method="dialog"><button class="go">Got it</button></form>`;
   document.body.append(d);
   d.addEventListener('close', () => { d.remove(); save.seenHelp = true; persist(); });
@@ -269,7 +330,7 @@ function render() {
   document.body.classList.remove('lights-off');
   if (screen === 'shop' && !save.match) screen = 'deck';
   const y = scrollY;
-  ({ deck: deckScreen, opponent: opponentScreen, shop: shopScreen, history: historyScreen })[screen]();
+  ({ deck: deckScreen, opponent: opponentScreen, shop: shopScreen, history: historyScreen, draft: draftScreen })[screen]();
   scrollTo(0, y);
 }
 
@@ -288,11 +349,22 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   replay: (el) => { const [key, round] = el.dataset.id!.split('.'); replay(key, Number(round)); },
   level: (el) => { save.level = el.dataset.id as Level; persist(); render(); },
   start: (el) => {
-    save.foe = el.dataset.id!;
-    save.match = M.newMatch([save.deck, foe().deck], crypto.getRandomValues(new Int32Array(1))[0],
-      [M.BUDGET, save.level === 'easy' ? EASY_INCOME : M.BUDGET]);
-    save.game = newGame();
-    persist(); go('shop');
+    const rival = PRESETS.find((p) => p.id === el.dataset.id)!;
+    startMatch(rival.id, [save.deck, rival.deck]);
+  },
+  draft: () => (save.draft ? go('draft') : startDraft()),
+  redraft: startDraft,
+  'draft-pick': () => {
+    const d = save.draft!;
+    if (!deckPick || !addPick(d, deckPick)) return;
+    if (turn(d) === 1) addPick(d, rivalPick(d));
+    deckPick = null;
+    persist(); render(); scrollTo(0, 0);
+  },
+  'start-shared': () => {
+    const deck = draftDeck(save.draft!);
+    save.draft = null;
+    startMatch(SHARED, [deck, deck]);
   },
   pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); },
   buy: () => {

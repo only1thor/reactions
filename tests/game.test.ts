@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { aiTurn } from '../src/game/ai.ts';
 import { CARD_IDS, CARDS, RECIPES, type CardId } from '../src/game/cards.ts';
 import { PRESETS } from '../src/game/decks.ts';
+import { DRAFT_SIZE, draftDeck, newDraft, pick, pickedBy, PICKS_EACH, rivalPick, turn } from '../src/game/draft.ts';
 import { Fight, type FightEvent, type Table } from '../src/game/fight.ts';
 import { archive, HISTORY_MAX, recordRound, replayFight, stillAccurate, type GameRecord } from '../src/game/history.ts';
 import * as M from '../src/game/match.ts';
@@ -138,4 +139,31 @@ test('deck view odds match what redrawing actually gives, with a full and a shor
     const chance = Object.fromEntries(possible.map((c) => [c.id, c.chance]));
     for (const id of CARD_IDS) assert.ok(Math.abs((seen[id] ?? 0) / runs - (chance[id] ?? 0)) < 0.02, `pile ${pile}, ${id}`);
   }
+});
+
+test('when both fall in the same tick, the one with more health left wins', () => {
+  for (const [a, b, winner] of [[-3, -10, 0], [-10, -3, 1], [-4, -4, null]] as const) {
+    const f = new Fight([null], [null], 100);
+    f.sides[0].hp = a; f.sides[1].hp = b;
+    f.step();
+    assert.ok(f.over);
+    assert.equal(f.winner, winner);
+  }
+});
+
+test('a draft alternates one card at a time and always gives a legal 20 card deck', () => {
+  const decks = new Set<string>(), starts = new Set<number>();
+  for (let seed = 0; seed < 200; seed++) {
+    const d = newDraft(seed);
+    starts.add(d.first);
+    // The awkward player: always tries hydrogen first, then anything that is allowed.
+    while (turn(d) !== null) assert.ok(turn(d) === 1 ? pick(d, rivalPick(d)) : pick(d, 'H') || CARD_IDS.some((c) => pick(d, c)));
+    assert.equal(d.picks.length, DRAFT_SIZE);
+    assert.equal(d.picks.filter((_, i) => pickedBy(d, i) === 0).length, PICKS_EACH);
+    assert.ok(M.isValidDeck(draftDeck(d)));
+    assert.ok(!pick(d, 'Xe'), 'no picks once full');
+    decks.add(JSON.stringify(Object.entries(draftDeck(d)).sort()));
+  }
+  assert.equal(starts.size, 2);
+  assert.ok(decks.size > 50, `only ${decks.size} different drafts`);
 });
