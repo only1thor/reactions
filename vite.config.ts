@@ -11,7 +11,7 @@ function serviceWorker(): Plugin {
     generateBundle(_, bundle) {
       const hash = createHash('sha256');
       for (const f of Object.values(bundle)) hash.update(f.type === 'chunk' ? f.code : f.source);
-      const publicFiles = readdirSync('public');
+      const publicFiles = readdirSync('public').filter((f) => f !== 'banner.png'); // link previews only
       for (const f of publicFiles) hash.update(readFileSync(`public/${f}`));
       const files = [...new Set(['./', 'index.html', ...Object.keys(bundle), ...publicFiles])];
       const source = readFileSync('src/sw.js', 'utf8')

@@ -1,5 +1,7 @@
 # Reactions
 
+![Reactions, spelled in periodic table tiles. Conjure elements. Cause a scene.](public/banner.png)
+
 **Play: https://only1thor.github.io/reactions/**
 
 A single player card game about chemistry, built as an installable web app that works offline.
