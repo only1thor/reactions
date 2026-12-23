@@ -38,4 +38,4 @@ Both use the AI as player on each side, so they measure how decks do in its hand
 
 ## Publishing
 
-Every push runs the tests and a build. Pushes to the default branch are also published to GitHub Pages. This needs a one-time setting: Settings > Pages > Source: GitHub Actions.
+Every push runs the tests and a build. Pushes to `main` are also published to GitHub Pages. This needs a one-time setting: Settings > Pages > Source: GitHub Actions.

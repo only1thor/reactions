@@ -24,8 +24,8 @@ jobs:
           path: dist
 
   deploy:
-    # Only the default branch is published. Needs Settings > Pages > Source set to "GitHub Actions".
-    if: github.ref_name == github.event.repository.default_branch
+    # Only main is published. Needs Settings > Pages > Source set to "GitHub Actions".
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
