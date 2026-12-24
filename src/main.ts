@@ -8,6 +8,7 @@ import { DECAY_START, Fight, type Side } from './game/fight.ts';
 import { archive, recordRound, replayFight, stillAccurate, tally, type GameRecord, type RoundRecord } from './game/history.ts';
 import * as M from './game/match.ts';
 import { playFight } from './ui/fight-view.ts';
+import { breakdown, cardLine, headline } from './ui/stats.ts';
 import { atom, details, LOGO, tile } from './ui/tile.ts';
 
 type Zone = 'draw' | 'hand' | 'table' | 'foe';
@@ -165,6 +166,37 @@ function replay(key: string, ri: number) {
 
 // --- Shop -------------------------------------------------------------------
 
+/** The last fight of this match, run again to get its stats. */
+let lastFight: { of: RoundRecord; fight: Fight } | null = null;
+function lastRound(): { record: RoundRecord; fight: Fight } | null {
+  const record = save.game?.rounds.at(-1);
+  if (!record) return null;
+  if (lastFight?.of !== record) lastFight = { of: record, fight: replayFight(record).run() };
+  return { record, fight: lastFight.fight };
+}
+
+function statsDialog(side: Side = 0) {
+  const last = lastRound();
+  if (!last) return;
+  document.querySelector('dialog.stats')?.remove();
+  const d = document.createElement('dialog');
+  d.className = 'sheet stats';
+  d.innerHTML = `<h2 tabindex="-1" autofocus>Round ${last.record.round}</h2>
+    <div class="toggle" role="group" aria-label="Whose stats">${([0, 1] as Side[]).map((s) =>
+      `<button data-side="${s}" aria-pressed="${s === side}">${s === 0 ? 'You' : foe().name}</button>`).join('')}</div>
+    <p><b>${headline(last.fight.stats[side])}.</b></p>
+    ${breakdown(last.fight.stats[side])}
+    <div class="poolfoot"><div class="dockrow"><button class="go" data-close>Close</button></div></div>`;
+  d.addEventListener('click', (e) => {
+    const t = e.target as HTMLElement, s = t.closest<HTMLElement>('[data-side]');
+    if (s) statsDialog(Number(s.dataset.side) as Side);
+    else if (t === d || t.closest('[data-close]')) d.close();
+  });
+  d.addEventListener('close', () => d.remove());
+  app.append(d);
+  d.showModal();
+}
+
 function shopScreen() {
   const m = save.match!, p = m.players[0];
   const at = pick && ({ draw: p.draw, hand: p.hand, table: p.table, foe: m.seen[1] }[pick.zone][pick.i] ?? null);
@@ -175,6 +207,9 @@ function shopScreen() {
   const slots = p.table.map((id, i) => id
     ? tile(id, { small: true, selected: sel('table', i), attrs: attrs('table', i), label: ` Slot ${i + 1}.` })
     : `<button class="slot${target ? ' open' : ''}" ${attrs('table', i)} aria-label="Empty slot ${i + 1}"></button>`).join('');
+  const last = lastRound();
+  const side: Side = pick?.zone === 'foe' ? 1 : 0;
+  const did = at && last ? cardLine(at, last.fight.stats[side], last.record.tables[side].filter((c) => c === at).length, side ? 'their' : 'your') : '';
   const scouted = m.seen[1].some(Boolean);
 
   let action = '';
@@ -190,7 +225,8 @@ function shopScreen() {
   app.innerHTML = `<div class="page shop">
     <header class="top"><div><b>Round ${m.round}</b> vs ${foe().name}</div><div class="score" aria-label="You ${m.wins[0]}, opponent ${m.wins[1]}, first to ${M.WINS_NEEDED}">
       ${m.wins[0]}<small>–</small>${m.wins[1]}</div><button class="plain" data-do="quit">Leave</button></header>
-    ${save.game?.rounds.length ? `<section><h2>Rewatch</h2><div class="rounds strip">${roundButtons(save.game, 'live')}</div></section>` : ''}
+    ${save.game?.rounds.length ? `<section><h2>Rewatch</h2><div class="rounds strip">${roundButtons(save.game, 'live')}</div>
+      <button class="best" data-do="stats"><span>${headline(last!.fight.stats[0])}</span><u>Round stats</u></button></section>` : ''}
     <section><h2>${scouted ? 'Their table last round' : 'Their table'}</h2>
       ${scouted ? `<div class="row">${m.seen[1].map((id, i) => id ? tile(id, { small: true, selected: sel('foe', i), attrs: attrs('foe', i) }) : '<div class="slot"></div>').join('')}</div>`
         : '<p class="empty">You see it after the first fight.</p>'}</section>
@@ -200,7 +236,7 @@ function shopScreen() {
     <section><h2>Your table</h2><div class="row mine">${slots}</div></section>
     <section><h2>Hand <small>${p.hand.length} of ${M.HAND_MAX}</small></h2>
       <div class="row hand">${p.hand.map((id, i) => tile(id, { small: true, selected: sel('hand', i), attrs: attrs('hand', i) })).join('') || '<p class="empty">Cards you buy land here.</p>'}</div></section>
-    <footer class="dock">${at ? `<div class="info">${details(at, p.table)}</div>` : ''}
+    <footer class="dock">${at ? `<div class="info">${details(at, p.table, did)}</div>` : ''}
       <div class="dockrow">${action || '<span class="hint">Tap a card to see what it does</span>'}
       <button class="go fightgo" data-do="fight"${p.table.some(Boolean) ? '' : ' disabled'}>Fight</button></div></footer></div>`;
 }
@@ -377,6 +413,7 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   pickup: () => { if (pick) M.pickUp(save.match!.players[0], pick.i); pick = null; persist(); render(); },
   reroll: () => { M.reroll(save.match!, 0); pick = null; persist(); render(); },
   pool,
+  stats: () => statsDialog(),
   fight: startFight,
   next: () => go('shop'),
   quit: () => { if (confirm('Leave this match? It counts as neither a win nor a loss, but you can still rewatch its rounds.')) {

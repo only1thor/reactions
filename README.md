@@ -26,6 +26,7 @@ npm run build      # type check and build to dist/
 - `src/game/match.ts`: deck limits, budget, drawing and scoring.
 - `src/game/history.ts`: past games. Rounds are saved as the two tables and replayed through the engine.
 - `src/game/draft.ts`: shared deck mode, including how the rival drafts.
+- `src/game/stats.ts`: credits every effect to the card or reaction that caused it.
 - `src/game/ai.ts`: the opponent, which picks cards by simulating fights.
 - `src/game/decks.ts`: opponent and starter decks.
 - `src/ui/`, `src/main.ts`: screens and fight animation.

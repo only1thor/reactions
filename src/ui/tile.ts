@@ -29,13 +29,13 @@ export function tile(id: CardId, o: TileOptions = {}): string {
     <span class="sym">${c.id}</span><span class="name">${c.name}</span>${o.extra ?? ''}</button>`;
 }
 
-/** Rules for one card. `owned` marks ingredients already on the table. */
-export function details(id: CardId, owned: (CardId | null)[] = []): string {
+/** Rules for one card. `owned` marks ingredients already on the table, `did` is extra HTML after its own text. */
+export function details(id: CardId, owned: (CardId | null)[] = [], did = ''): string {
   const c = CARDS[id];
   const recipes = recipesFor(id).map((r) => {
     const atoms = (Object.entries(r.needs) as [CardId, number][]).map(([a, n]) => atom(a, n, !owned.includes(a))).join('');
     return `<li><span class="atoms">${atoms}</span><span><b>${r.name}.</b> ${r.text}</span></li>`;
   }).join('');
   return `<h3>${c.name}<small>${c.cooldown ? `every ${c.cooldown}s` : 'passive'}, costs ${c.cost}</small></h3>
-    <p>${c.text}</p>${recipes ? `<ul class="recipes">${recipes}</ul>` : ''}`;
+    <p>${c.text}</p>${did}${recipes ? `<ul class="recipes">${recipes}</ul>` : ''}`;
 }

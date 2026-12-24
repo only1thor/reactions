@@ -7,6 +7,7 @@ import { DRAFT_SIZE, draftDeck, newDraft, pick, pickedBy, PICKS_EACH, rivalPick,
 import { Fight, type FightEvent, type Table } from '../src/game/fight.ts';
 import { archive, HISTORY_MAX, recordRound, replayFight, stillAccurate, type GameRecord } from '../src/game/history.ts';
 import * as M from '../src/game/match.ts';
+import type { Stats } from '../src/game/stats.ts';
 import { shuffle } from '../src/game/rng.ts';
 
 const until = (f: Fight, seconds: number) => {
@@ -166,4 +167,28 @@ test('a draft alternates one card at a time and always gives a legal 20 card dec
   }
   assert.equal(starts.size, 2);
   assert.ok(decks.size > 50, `only ${decks.size} different drafts`);
+});
+
+test('stats account for every point of damage, Shield and healing, and never change the fight', () => {
+  const sum = (s: Stats, k: 'damage' | 'shield' | 'absorbed' | 'heal') => Object.values(s).reduce((a, x) => a + x[k], 0);
+  for (const a of PRESETS) for (const b of PRESETS) {
+    const table = (d: M.Deck) => M.deckList(d).filter((_, i) => i % 2 === 0).slice(0, 7);
+    const f = new Fight(table(a.deck), table(b.deck), 200), quiet = new Fight(table(a.deck), table(b.deck), 200, false).run();
+    const seen = { damage: [0, 0], shield: [0, 0], heal: [0, 0] };
+    while (!f.over) for (const e of f.step()) if (e.kind === 'damage' || e.kind === 'shield' || e.kind === 'heal') seen[e.kind][e.side] += e.amount;
+    assert.deepEqual([quiet.winner, quiet.ticks, quiet.sides[0].hp, quiet.sides[1].hp], [f.winner, f.ticks, f.sides[0].hp, f.sides[1].hp]);
+    for (const s of [0, 1]) {
+      for (const k of ['damage', 'shield', 'heal'] as const) assert.ok(Math.abs(sum(f.stats[s], k) - seen[k][s]) < 1e-6, `${a.id} v ${b.id} ${k}: ${sum(f.stats[s], k)} vs ${seen[k][s]}`);
+      for (const x of Object.values(f.stats[s])) assert.ok(x.absorbed <= x.shield + 1e-6);
+    }
+  }
+});
+
+test('Burn is credited to whoever applied it', () => {
+  const f = new Fight(['Mg', 'P'], [null], 5000);
+  until(f, 25);
+  const { Mg, P } = f.stats[0];
+  assert.equal(Mg.uses, 6);
+  assert.equal(P.uses, 5);
+  assert.ok(P.damage > Mg.damage && Mg.damage > 0);
 });

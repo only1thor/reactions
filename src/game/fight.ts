@@ -3,6 +3,7 @@
  * The UI steps it in real time and draws the events; the AI and balance tools run it flat out.
  */
 import { CARDS, FLOOD_SLOW, MAX_FLOOD, RECIPES, type CardId, type Recipe } from './cards.ts';
+import { Pool, statFor, type Amount, type Stats } from './stats.ts';
 
 export type Side = 0 | 1;
 export type Table = (CardId | null)[];
@@ -52,10 +53,16 @@ export class Fight {
   /** null while running, or for an exact tie. */
   winner: Side | null = null;
   events: FightEvent[] = [];
+  /** Effects per card and reaction for each side. Only kept when recording. */
+  stats: [Stats, Stats] = [{}, {}];
   /** Which sides were flooded when this tick began. */
   wet: [boolean, boolean] = [false, false];
   private record: boolean;
   private acting = false;
+  /** Card or recipe id whose effect is running, to credit it. */
+  private source: string | null = null;
+  /** Who contributed to the Shield, Burn and Poison on each side. */
+  private pools = [0, 1].map(() => ({ shield: new Pool(), burn: new Pool(), poison: new Pool() }));
   private landing: (() => void)[] = [];
 
   constructor(a: Table, b: Table, hp: number, record = true) {
@@ -120,10 +127,16 @@ export class Fight {
       const s = this.sides[target];
       const foe: Side = target === 0 ? 1 : 0;
       if (s.burn > 0) {
+        this.pools[target].burn.split(s.burn, (key, share) => this.credit(foe, 'damage', share, key));
         this.damage(foe, target, s.burn, 'Burn');
-        s.burn = Math.max(0, s.burn - Math.max(1, Math.round(s.burn * 0.15)));
+        const fade = Math.min(s.burn, Math.max(1, Math.round(s.burn * 0.15)));
+        s.burn -= fade;
+        this.pools[target].burn.take(fade);
       }
-      if (s.poison > 0) this.damage(foe, target, s.poison, 'Poison', undefined, true);
+      if (s.poison > 0) {
+        this.pools[target].poison.split(s.poison, (key, share) => this.credit(foe, 'damage', share, key));
+        this.damage(foe, target, s.poison, 'Poison', undefined, true);
+      }
     }
     const late = this.time - DECAY_START;
     if (late >= 0) {
@@ -134,6 +147,16 @@ export class Fight {
   }
 
 
+  private credit(side: Side, what: Amount, amount: number, key = this.source) {
+    if (this.record && key) statFor(this.stats[side], key)[what] += amount;
+  }
+
+  /** Queue an effect for after both sides have acted, still credited to its source. */
+  private later(effect: () => void) {
+    const source = this.source;
+    this.landing.push(() => { this.source = source; effect(); this.source = null; });
+  }
+
   // --- Actions used by cards and recipes. `me` is always the side acting. ---
 
   activate(me: Side, slot: number) {
@@ -143,9 +166,14 @@ export class Fight {
     if (this.record) this.events.push({ kind: 'activate', side: me, slot, card: card.id });
     // Sodium and potassium are used up by an explosion instead of landing in the beaker.
     this.spent = false;
+    const outer = this.source;
+    if (outer) this.credit(me, 'triggered', 1);
+    this.source = card.id;
+    this.credit(me, 'uses', 1);
     card.run(this, me, slot);
     if (card.atom && !this.spent) this.addAtom(me, card.id, slot);
     this.spent = false;
+    this.source = outer;
   }
   private spent = false;
 
@@ -160,19 +188,32 @@ export class Fight {
     const b = this.sides[me].beaker;
     for (const { r, needs } of RECIPE_LIST) {
       if (needs.some(([k, n]) => (b[k] ?? 0) < n)) continue;
-      for (const [k, n] of needs) b[k]! -= n;
+      for (const [k, n] of needs) {
+        b[k]! -= n;
+        if (this.record) { const { joined } = statFor(this.stats[me], k); joined[r.id] = (joined[r.id] ?? 0) + 1; }
+      }
+      const outer = this.source;
+      this.source = r.id;
+      this.credit(me, 'uses', 1);
       if (this.record) this.events.push({ kind: 'reaction', side: me, recipe: r });
       r.run(this, me);
+      this.source = outer;
       return this.react(me);
     }
   }
 
   damage(me: Side, target: Side, amount: number, source: string, slot?: number, pierce = false) {
     if (amount <= 0) return;
-    if (this.acting) { this.landing.push(() => this.damage(me, target, amount, source, slot, pierce)); return; }
+    if (this.acting) { this.later(() => this.damage(me, target, amount, source, slot, pierce)); return; }
     const t = this.sides[target];
     const blocked = pierce ? 0 : Math.min(t.shield, amount);
     t.shield -= blocked;
+    this.credit(me, 'damage', amount);
+    if (this.record && blocked) {
+      const pool = this.pools[target].shield;
+      pool.split(blocked, (key, share) => this.credit(target, 'absorbed', share, key));
+      pool.take(blocked);
+    }
     t.hp -= amount - blocked;
     const dealt = this.sides[me].dealt;
     dealt[source] = (dealt[source] ?? 0) + amount;
@@ -191,6 +232,8 @@ export class Fight {
 
   shield(me: Side, amount: number, slot?: number) {
     this.sides[me].shield += amount;
+    this.credit(me, 'shield', amount);
+    if (this.record && this.source) this.pools[me].shield.add(this.source, amount);
     if (this.record) this.events.push({ kind: 'shield', side: me, target: me, amount, slot });
   }
 
@@ -199,35 +242,44 @@ export class Fight {
     const healed = Math.min(amount, s.maxHp - s.hp);
     if (healed <= 0) return;
     s.hp += healed;
+    this.credit(me, 'heal', healed);
     if (this.record) this.events.push({ kind: 'heal', side: me, target: me, amount: healed, slot });
   }
 
   cleanse(me: Side, burn: number, poison: number) {
     const s = this.sides[me];
-    s.burn = Math.max(0, s.burn - burn);
-    s.poison = Math.max(0, s.poison - poison);
+    const b = Math.min(s.burn, burn), p = Math.min(s.poison, poison);
+    s.burn -= b;
+    s.poison -= p;
+    this.pools[me].burn.take(b);
+    this.pools[me].poison.take(p);
+    this.credit(me, 'cleansed', b + p);
   }
 
   burn(me: Side, amount: number, slot?: number) {
-    if (this.acting) { this.landing.push(() => this.burn(me, amount, slot)); return; }
+    if (this.acting) { this.later(() => this.burn(me, amount, slot)); return; }
     const target: Side = me === 0 ? 1 : 0;
     this.sides[target].burn += amount;
+    if (this.record && this.source) this.pools[target].burn.add(this.source, amount);
     if (this.record) this.events.push({ kind: 'burn', side: me, target, amount, slot });
   }
 
   poison(me: Side, amount: number, slot?: number) {
-    if (this.acting) { this.landing.push(() => this.poison(me, amount, slot)); return; }
+    if (this.acting) { this.later(() => this.poison(me, amount, slot)); return; }
     const target: Side = me === 0 ? 1 : 0;
     this.sides[target].poison += amount;
+    if (this.record && this.source) this.pools[target].poison.add(this.source, amount);
     if (this.record) this.events.push({ kind: 'poison', side: me, target, amount, slot });
   }
 
   dissolve(me: Side, amount: number) {
-    if (this.acting) { this.landing.push(() => this.dissolve(me, amount)); return; }
+    if (this.acting) { this.later(() => this.dissolve(me, amount)); return; }
     const target: Side = me === 0 ? 1 : 0;
     const t = this.sides[target];
     const gone = Math.min(t.shield, amount);
     t.shield -= gone;
+    this.pools[target].shield.take(gone);
+    this.credit(me, 'dissolved', gone);
     if (gone > 0 && this.record) this.events.push({ kind: 'dissolve', side: me, target, amount: gone });
   }
 
@@ -236,20 +288,26 @@ export class Fight {
     const t = this.sides[target];
     t.flood = Math.min(MAX_FLOOD, t.flood + 1);
     t.burn = 0;
+    this.pools[target].burn.take(Infinity);
+    this.credit(me, 'flooded', 1);
     if (this.record) this.events.push({ kind: 'flood', side: me, target, level: t.flood });
   }
 
   smother(me: Side, seconds: number) {
-    if (this.acting) { this.landing.push(() => this.smother(me, seconds)); return; }
+    if (this.acting) { this.later(() => this.smother(me, seconds)); return; }
     const target: Side = me === 0 ? 1 : 0;
     this.sides[target].smothered = Math.max(this.sides[target].smothered, seconds);
+    this.credit(me, 'smothered', 1);
     if (this.record) this.events.push({ kind: 'smother', side: me, target });
   }
 
   advance(me: Side, slot: number, seconds: number) {
     const c = this.sides[me].cards[slot];
     // Stops at full, so it activates on its next tick rather than recursing here.
-    if (c && c.cooldown > 0) c.progress = Math.min(c.cooldown, c.progress + seconds);
+    if (!c || c.cooldown === 0) return;
+    const gain = Math.min(seconds, c.cooldown - c.progress);
+    c.progress += gain;
+    this.credit(me, 'advanced', gain);
   }
 
   /** Slot of the card with the longest cooldown, other than `except`. */

@@ -172,7 +172,20 @@ dialog.sheet { border: 0; } dialog::backdrop { background: rgb(10 18 22 / .6); }
 .help ol { margin: 0; padding-left: 1.2rem; display: grid; gap: .4rem; }
 .help .go { width: 100%; }
 
-dialog.pool { padding-bottom: 0; }
+/* Round stats */
+.best { display: flex; justify-content: space-between; align-items: center; gap: .8rem; width: 100%; margin-top: .45rem; text-align: left; font-size: .92rem; line-height: 1.25; }
+.best u { flex: none; text-underline-offset: 3px; }
+.did { margin-top: .4rem; padding: .45rem .6rem; border-radius: 5px; background: var(--paper); }
+.stats h3 span { float: right; font-weight: 800; }
+.stats section > p { color: var(--soft); font-size: .9rem; }
+.did-row { display: grid; grid-template-columns: 6.2rem 1fr auto; gap: .15rem .6rem; align-items: center; margin-top: .5rem; line-height: 1.25; font-size: .92rem; }
+.did-row small { font-weight: 500; color: var(--soft); }
+.did-row .atoms { justify-content: flex-end; }
+.meter { grid-column: 2 / -1; position: relative; height: 7px; }
+.meter i { position: absolute; inset: 0; border-radius: 4px; background: #2f9b76; transform-origin: left; width: calc(var(--w) * 100%); }
+.meter .all { background: var(--line); }
+
+dialog.pool, dialog.stats { padding-bottom: 0; }
 .pool section p { color: var(--soft); font-size: .9rem; margin: .1rem 0 .5rem; }
 .poolgrid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .5rem .4rem; text-align: center; font-size: .82rem; }
 .poolgrid > div { position: relative; }
