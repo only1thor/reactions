@@ -67,6 +67,26 @@ button:focus-visible { outline: 3px solid var(--water); outline-offset: 2px; }
 .recipes li { display: grid; grid-template-columns: auto 1fr; gap: .6rem; align-items: center; }
 .atoms { display: flex; gap: .2rem; }
 
+/* Home and playing a friend */
+.narrow, .home { max-width: 560px; }
+.wide { width: 100%; padding-block: .85rem; font-size: 1.05rem; }
+input { width: 100%; min-height: 44px; padding: .55rem .7rem; font: inherit; color: var(--ink); background: var(--panel); border: 1.5px solid var(--line); border-radius: 6px; }
+input:focus-visible { outline: 3px solid var(--water); outline-offset: 1px; }
+label { font-weight: 600; } form.page { gap: .7rem; }
+.paste { display: grid; gap: .35rem; margin-top: .6rem; }
+.games-list { display: grid; gap: .5rem; }
+.game-row { display: flex; gap: .4rem; align-items: center; }
+.game-row > button:first-child { flex: 1; min-width: 0; text-align: left; font-weight: 400; line-height: 1.35; }
+.game-row b, .game-row span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.game-row.mine > button:first-child { border-color: var(--ink); box-shadow: inset 6px 0 0 #2f9b76; padding-left: 1.1rem; }
+.game-row em { font-style: normal; font-weight: 700; color: #a8321c; }
+.alert { padding: .7rem .8rem; border-radius: 6px; background: #f7d4ca; color: #14232b; line-height: 1.4; }
+.alert.mild { background: #f6e9b8; } .alert ul { margin: .3rem 0 0; padding-left: 1.1rem; }
+.waiting { padding: .7rem .8rem; border-radius: 6px; background: var(--panel); line-height: 1.4; }
+.qr svg { display: block; width: min(100%, 320px); margin: 0 auto; border-radius: 6px; }
+.net { color: var(--soft); font-size: .85rem; } .small { font-size: .88rem; align-self: center; }
+.picks > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Shared deck draft */
 .shared { background: var(--ink); color: var(--paper); border-color: var(--ink); } .shared em { color: #7fe0bd; }
 .count { text-align: center; margin-top: .3rem; font-size: .85rem; color: var(--soft); }

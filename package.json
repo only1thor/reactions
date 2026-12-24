@@ -15,10 +15,16 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.2",
     "typescript": "^7.1.2",
-    "vite": "^8.4.5"
+    "vite": "^8.4.5",
+    "ws": "^8.23.4"
   },
   "dependencies": {
-    "@fontsource-variable/archivo": "^5.3.1"
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@noble/hashes": "^2.5.1",
+    "nostr-tools": "^2.26.1",
+    "qrcode": "^1.5.4"
   }
 }

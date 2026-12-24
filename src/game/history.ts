@@ -18,6 +18,8 @@ export interface RoundRecord {
 export interface GameRecord {
   started: number;
   foe: string;
+  /** Set for matches against a friend. */
+  friend?: string;
   level: string;
   /** null while the match is being played, 'left' if it was abandoned. */
   result: Side | 'draw' | 'left' | null;
@@ -42,7 +44,7 @@ export function stillAccurate(r: RoundRecord): boolean {
 }
 
 /** Rounds won by each side. */
-export const tally = (g: GameRecord): [number, number] =>
+export const tally = (g: Pick<GameRecord, 'rounds'>): [number, number] =>
   [g.rounds.filter((r) => r.winner === 0).length, g.rounds.filter((r) => r.winner === 1).length];
 
 /** Newest first. Games without a single fight are not worth keeping. */

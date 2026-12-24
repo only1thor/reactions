@@ -4,9 +4,21 @@
 
 **Play: https://only1thor.github.io/reactions/**
 
-A single player card game about chemistry, built as an installable web app that works offline.
+A card game about chemistry for two, played at your own pace. It is an installable web app with no server and no accounts.
 
-Build a deck of 12 to 20 cards. Each round, spend your budget on cards from a draw and arrange up to 7 on your table. Then the fight plays out by itself: cards activate on cooldowns and conjure their element into a beaker, and when the beaker holds a recipe, it reacts. First to 4 rounds wins.
+Send a friend an invite link. You take turns adding cards to one shared deck, 10 each, and then you both play your own copy of it. Each round you buy cards and arrange up to 7 on your table. The fight then plays out by itself: cards activate on cooldowns and conjure their element into a beaker, and when the beaker holds a recipe, it reacts. First to 4 rounds wins.
+
+There is also practice against the computer, with the shared deck or one you build yourself.
+
+## Playing a friend
+
+- **Messages** go through public nostr relays, encrypted (NIP-44) with a key that exists only in the invite link. Keys are made for one match and never reused. Relays can see that two keys exchange messages, and when, but not what they say.
+- **Tables stay secret** until both players have locked in: the first sends only a fingerprint of their table.
+- **Luck is shared**: each player's shuffles depend on random numbers from both, so nobody can choose theirs. After the match, each app replays the other's draws and purchases, and tells its player if something doesn't add up.
+- **What it can't catch**: a modified app could look ahead at its own new draws within the current round.
+- Games live in the browser they were started in. Clearing its data loses them.
+
+`src/net/protocol.ts` describes the message flow in full.
 
 ## Develop
 
@@ -29,6 +41,8 @@ npm run build      # type check and build to dist/
 - `src/game/stats.ts`: credits every effect to the card or reaction that caused it.
 - `src/game/ai.ts`: the opponent, which picks cards by simulating fights.
 - `src/game/decks.ts`: opponent and starter decks.
+- `src/net/protocol.ts`: how a match between two players works, including the cheating checks. No networking in it.
+- `src/net/rooms.ts`, `src/net/relay.ts`: invites, encryption, saving and relays. Adapted from daily-dungeon-dive.
 - `src/ui/`, `src/main.ts`: screens and fight animation.
 
 ## Balance

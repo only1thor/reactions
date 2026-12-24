@@ -43,17 +43,24 @@ export const deckList = (d: Deck): CardId[] =>
 export const isValidDeck = (d: Deck) =>
   deckSize(d) >= DECK_MIN && deckSize(d) <= DECK_MAX && Object.values(d).every((n) => n >= 0 && n <= MAX_COPIES);
 
+export const tableCounts = (t: Table): Deck => {
+  const d: Deck = {};
+  for (const id of t) if (id) d[id] = (d[id] ?? 0) + 1;
+  return d;
+};
+
 export const refund = (id: CardId) => Math.floor(CARDS[id].cost / 2);
 const emptyTable = (): Table => Array<CardId | null>(SLOTS).fill(null);
 
+export const newPlayer = (d: Deck, rng: Rng, income = BUDGET): Player => ({
+  pile: shuffle(rng, deckList(d)), discard: [], draw: [], hand: [], table: emptyTable(), budget: 0, income,
+});
+
 export function newMatch(decks: [Deck, Deck], seed: number, incomes: [number, number] = [BUDGET, BUDGET]): Match {
   const rng: Rng = { state: seed | 0 };
-  const player = (d: Deck, income: number): Player => ({
-    pile: shuffle(rng, deckList(d)), discard: [], draw: [], hand: [], table: emptyTable(), budget: 0, income,
-  });
   const m: Match = {
     rng, round: 0, wins: [0, 0],
-    players: [player(decks[0], incomes[0]), player(decks[1], incomes[1])],
+    players: [newPlayer(decks[0], rng, incomes[0]), newPlayer(decks[1], rng, incomes[1])],
     seen: [emptyTable(), emptyTable()],
   };
   nextRound(m);
@@ -62,20 +69,22 @@ export function newMatch(decks: [Deck, Deck], seed: number, incomes: [number, nu
 
 export function nextRound(m: Match) {
   m.round++;
-  for (const p of m.players) {
-    const gold = p.table.filter((c) => c === 'Au').length;
-    p.budget = Math.min(p.budget, CARRY_MAX) + p.income + gold * GOLD_BONUS;
-    drawCards(m, p);
-  }
+  for (const p of m.players) beginRound(p, m.rng);
 }
 
-function drawCards(m: Match, p: Player) {
+export function beginRound(p: Player, rng: Rng) {
+  const gold = p.table.filter((c) => c === 'Au').length;
+  p.budget = Math.min(p.budget, CARRY_MAX) + p.income + gold * GOLD_BONUS;
+  drawCards(rng, p);
+}
+
+function drawCards(rng: Rng, p: Player) {
   for (const c of p.draw) if (c) p.discard.push(c);
   p.draw = [];
   while (p.draw.length < DRAW) {
     if (p.pile.length === 0) {
       if (p.discard.length === 0) break;
-      p.pile = shuffle(m.rng, p.discard);
+      p.pile = shuffle(rng, p.discard);
       p.discard = [];
     }
     p.draw.push(p.pile.pop()!);
@@ -112,11 +121,12 @@ export function nextDraw(p: Player): { possible: PoolEntry[]; later: PoolEntry[]
   return { possible: possible.sort(order), later: later.sort(order) };
 }
 
-export function reroll(m: Match, side: Side): boolean {
-  const p = m.players[side];
+export const reroll = (m: Match, side: Side): boolean => redraw(m.players[side], m.rng);
+
+export function redraw(p: Player, rng: Rng): boolean {
   if (p.budget < REROLL_COST) return false;
   p.budget -= REROLL_COST;
-  drawCards(m, p);
+  drawCards(rng, p);
   return true;
 }
 
@@ -163,6 +173,24 @@ export function pickUp(p: Player, slot: number): boolean {
   return true;
 }
 
+/** Everything a player can do in the shop. Plain data, so a turn can be logged, sent and checked. */
+export type Op = ['buy', number] | ['reroll'] | ['place', number, number] | ['swap', number, number] | ['pickup', number] | ['recycle', number];
+
+/** Does `op` if it is legal, and says whether it was. Safe to call with data from another player. */
+export function applyOp(p: Player, rng: Rng, op: Op): boolean {
+  const [kind, a, b] = op as [string, number, number];
+  const within = (n: number, size: number) => Number.isInteger(n) && n >= 0 && n < size;
+  switch (kind) {
+    case 'buy': return within(a, p.draw.length) && buy(p, a);
+    case 'reroll': return redraw(p, rng);
+    case 'place': if (!within(a, p.hand.length) || !within(b, SLOTS)) return false; place(p, a, b); return true;
+    case 'swap': if (!within(a, SLOTS) || !within(b, SLOTS)) return false; swapSlots(p, a, b); return true;
+    case 'pickup': return within(a, SLOTS) && pickUp(p, a);
+    case 'recycle': if (!within(a, p.hand.length)) return false; recycleFromHand(p, a); return true;
+    default: return false;
+  }
+}
+
 /** Record a fight result. A draw scores for nobody. */
 export function score(m: Match, winner: Side | null) {
   if (winner !== null) m.wins[winner]++;
@@ -170,7 +198,7 @@ export function score(m: Match, winner: Side | null) {
 }
 
 /** 0 or 1 for a winner, 'draw', or null while the match is still going. */
-export function matchResult(m: Match): Side | 'draw' | null {
+export function matchResult(m: Pick<Match, 'wins' | 'round'>): Side | 'draw' | null {
   if (m.wins[0] >= WINS_NEEDED) return 0;
   if (m.wins[1] >= WINS_NEEDED) return 1;
   if (m.round < MAX_ROUNDS) return null;
