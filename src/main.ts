@@ -276,7 +276,7 @@ function shopScreen() {
     const id = at!, ok = M.canBuy(p, pick.i);
     action = `<button class="go" data-do="buy"${ok ? '' : ' disabled'}>${p.hand.length >= M.HAND_MAX ? 'Hand is full' : CARDS[id].cost > p.budget ? `Costs ${CARDS[id].cost}` : `Buy for ${CARDS[id].cost}`}</button>`;
   } else if (pick?.zone === 'hand') {
-    action = `<span class="hint">Tap a slot to place it</span><button data-do="recycle">Return to deck${M.refund(at!) ? ` for ${M.refund(at!)}` : ''}</button>`;
+    action = `<span class="hint">${p.table.includes(null) ? 'Tap a slot to place it' : 'Tap a card on your table to swap it in'}</span><button data-do="recycle">Return to deck${M.refund(at!) ? ` for ${M.refund(at!)}` : ''}</button>`;
   } else if (pick?.zone === 'table') {
     action = `<span class="hint">Tap another slot to swap</span><button data-do="pickup"${p.hand.length >= M.HAND_MAX ? ' disabled' : ''}>Take back to hand</button>`;
   }
@@ -296,7 +296,7 @@ function shopScreen() {
       <div class="draw">${p.draw.map((id, i) => id ? tile(id, { cost: true, selected: sel('draw', i), disabled: CARDS[id].cost > p.budget, attrs: attrs('draw', i) }) : '<div class="slot sold"></div>').join('')}</div></section>`}
     <section><h2>Your table</h2><div class="row mine">${slots}</div></section>
     <section><h2>Hand <small>${p.hand.length} of ${M.HAND_MAX}</small></h2>
-      <div class="row hand">${p.hand.map((id, i) => tile(id, { small: true, selected: sel('hand', i), attrs: attrs('hand', i) })).join('') || '<p class="empty">Cards you buy land here.</p>'}</div></section>
+      <div class="row hand">${p.hand.map((id, i) => tile(id, { small: true, selected: sel('hand', i), attrs: attrs('hand', i) })).join('') || '<p class="empty">Cards you buy when your table is full land here.</p>'}</div></section>
     ${online ? '<button class="plain small" data-do="leave-room">Give up this match</button>' : ''}
     <footer class="dock">${at ? `<div class="info">${details(at, p.table, did)}</div>` : ''}
       <div class="dockrow">${action || '<span class="hint">Tap a card to see what it does</span>'}
@@ -550,7 +550,7 @@ function help() {
   d.className = 'sheet help';
   d.innerHTML = `<h2 tabindex="-1" autofocus>How to play</h2>
     <ol><li><b>Buy.</b> Each round you draw ${M.DRAW} cards from your deck and get ${M.BUDGET} budget. Up to ${M.CARRY_MAX} unspent budget carries over.</li>
-    <li><b>Arrange.</b> Place up to ${M.SLOTS} cards on your table. They stay there between rounds. Helium and xenon act on the cards next to them, so order matters.</li>
+    <li><b>Arrange.</b> Bought cards go straight to your table, which holds ${M.SLOTS}. Once it is full they go to your hand, and you choose what to swap out. Cards stay between rounds. Helium and xenon act on the cards next to them, so order matters.</li>
     <li><b>Fight.</b> Cards activate by themselves on their cooldowns. First to win ${M.WINS_NEEDED} rounds takes the match.</li></ol>
     <h3>Reactions</h3><p>Every time a card activates it conjures its element into your beaker. As soon as the beaker holds a recipe, it reacts and uses those atoms up. Noble gases never react.</p>
     <h3>Water and sodium</h3><p>Hydrogen and oxygen flood the enemy side, up to level 3, which slows their cards. Sodium or potassium landing on a flooded enemy explodes and uses up all the water. The higher the water, the bigger the blast.</p>
@@ -618,9 +618,19 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); },
   buy: () => {
     const t = table()!;
-    // Select the bought card straight away, so the next tap on a slot places it.
-    if (pick && t.act(['buy', pick.i])) pick = { zone: 'hand', i: table()!.player.hand.length - 1 };
-    render();
+    if (!pick || !t.act(['buy', pick.i])) return;
+    const { hand, table: slots } = table()!.player;
+    const slot = slots.indexOf(null);
+    if (slot >= 0) {
+      t.act(['place', hand.length - 1, slot]);
+      pick = null;
+      render();
+      app.querySelectorAll('.mine > *')[slot].classList.add('landed');
+    } else {
+      // No room: keep it in hand, selected, so tapping a card on the table swaps it in.
+      pick = { zone: 'hand', i: hand.length - 1 };
+      render();
+    }
   },
   recycle: () => { if (pick) table()!.act(['recycle', pick.i]); pick = null; render(); },
   pickup: () => { if (pick) table()!.act(['pickup', pick.i]); pick = null; render(); },

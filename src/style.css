@@ -96,6 +96,7 @@ label { font-weight: 600; } form.page { gap: .7rem; }
 .picks i:has(.atom) { border: 0; }
 .picks .atom { width: 100%; height: 100%; min-width: 0; padding: 0; border-radius: 50%; }
 .picks .new { animation: land .45s; box-shadow: 0 0 0 2px var(--ink); }
+.tile.landed { animation: land .35s; }
 @keyframes land { from { transform: scale(2); opacity: 0; } }
 
 /* Opponents */
