@@ -26,8 +26,7 @@ export interface GameRecord {
   rounds: RoundRecord[];
 }
 
-export function recordRound(round: number, tables: [Table, Table]): RoundRecord {
-  const maxHp = roundHp(round);
+export function recordRound(round: number, tables: [Table, Table], maxHp = roundHp(round)): RoundRecord {
   const f = new Fight(tables[0], tables[1], maxHp, false).run();
   return {
     round, maxHp, tables: [[...tables[0]], [...tables[1]]],

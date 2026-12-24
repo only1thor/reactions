@@ -5,6 +5,7 @@ import { CARD_IDS, CARDS, RECIPES, type CardId } from '../src/game/cards.ts';
 import { PRESETS } from '../src/game/decks.ts';
 import { DRAFT_SIZE, draftDeck, newDraft, pick, pickedBy, PICKS_EACH, rivalPick, turn } from '../src/game/draft.ts';
 import { Fight, type FightEvent, type Table } from '../src/game/fight.ts';
+import { introFight, INTRO_FOE, INTRO_HP, introTable } from '../src/game/intro.ts';
 import { archive, HISTORY_MAX, recordRound, replayFight, stillAccurate, type GameRecord } from '../src/game/history.ts';
 import * as M from '../src/game/match.ts';
 import type { Stats } from '../src/game/stats.ts';
@@ -157,8 +158,11 @@ test('a draft alternates one card at a time and always gives a legal 20 card dec
   for (let seed = 0; seed < 200; seed++) {
     const d = newDraft(seed);
     starts.add(d.first);
-    // The awkward player: always tries hydrogen first, then anything that is allowed.
-    while (turn(d) !== null) assert.ok(turn(d) === 1 ? pick(d, rivalPick(d)) : pick(d, 'H') || CARD_IDS.some((c) => pick(d, c)));
+    while (turn(d) !== null) {
+      assert.equal(new Set(d.offer).size, 3);
+      assert.ok(!CARD_IDS.some((c) => !d.offer.includes(c) && pick(d, c)), 'only offered cards can be added');
+      assert.ok(pick(d, turn(d) === 1 ? rivalPick(d) : d.offer[0]));
+    }
     assert.equal(d.picks.length, DRAFT_SIZE);
     assert.equal(d.picks.filter((_, i) => pickedBy(d, i) === 0).length, PICKS_EACH);
     assert.ok(M.isValidDeck(draftDeck(d)));
@@ -191,4 +195,16 @@ test('Burn is credited to whoever applied it', () => {
   assert.equal(Mg.uses, 6);
   assert.equal(P.uses, 5);
   assert.ok(P.damage > Mg.damage && Mg.damage > 0);
+});
+
+test('the intro is lost without sodium and won by the explosion with it', () => {
+  const [lost, won] = [introFight(false), introFight(true)];
+  assert.equal(lost.winner, 1);
+  assert.equal(won.winner, 0);
+  assert.ok(lost.ticks < 150 && won.ticks < 150, 'both are short');
+  const events = until(new Fight(introTable(true), INTRO_FOE, INTRO_HP), 20);
+  const flood = events.find((e) => e.kind === 'flood')!, blast = events.find((e) => e.kind === 'explode')!;
+  assert.ok(blast.t - flood.t >= 2, 'the water is up long enough to notice');
+  assert.equal(blast.t * 10, won.ticks, 'the explosion is what wins it');
+  assert.ok(until(new Fight(introTable(false), INTRO_FOE, INTRO_HP), 20).some((e) => e.kind === 'flood'));
 });

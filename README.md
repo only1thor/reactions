@@ -6,9 +6,11 @@
 
 A card game about chemistry for two, played at your own pace. It is an installable web app with no server and no accounts.
 
-Send a friend an invite link. You take turns adding cards to one shared deck, 10 each, and then you both play your own copy of it. Each round you buy cards and arrange up to 7 on your table. The fight then plays out by itself: cards activate on cooldowns and conjure their element into a beaker, and when the beaker holds a recipe, it reacts. First to 4 rounds wins.
+Send a friend an invite link. You take turns adding cards to one shared deck, 10 each and always one of three on offer, and then you both play your own copy of it. Each round you buy cards and arrange up to 7 on your table. The fight then plays out by itself: cards activate on cooldowns and conjure their element into a beaker, and when the beaker holds a recipe, it reacts. First to 4 rounds wins.
 
 There is also practice against the computer, with the shared deck or one you build yourself.
+
+New players can try an optional one minute introduction, from the home screen or an invite.
 
 ## Playing a friend
 
@@ -41,6 +43,7 @@ npm run build      # type check and build to dist/
 - `src/game/stats.ts`: credits every effect to the card or reaction that caused it.
 - `src/game/ai.ts`: the opponent, which picks cards by simulating fights.
 - `src/game/decks.ts`: opponent and starter decks.
+- `src/game/intro.ts`: the two set-up fights of the introduction. A test makes sure they still end as intended.
 - `src/net/protocol.ts`: how a match between two players works, including the cheating checks. No networking in it.
 - `src/net/rooms.ts`, `src/net/relay.ts`: invites, encryption, saving and relays. Adapted from daily-dungeon-dive.
 - `src/ui/`, `src/main.ts`: screens and fight animation.

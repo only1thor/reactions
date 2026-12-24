@@ -6,7 +6,7 @@
  *  1. host:  { host, commit }           commit is the fingerprint of a private secret
  *  2. guest: { join, commit, nonce }    may start drafting at once; the guest picks first
  *  3. host:  { seat, pk, nonce }        sent by itself; the first guest gets the seat
- *  4. pick 0..19, alternating
+ *  4. pick 0..19, alternating, each one of three cards that both apps work out the same way
  *  5. each round: whoever is ready first sends { lock }, a fingerprint of their table.
  *     The other can then send { open } right away, and the first app opens in turn.
  *  6. after the match both apps send { proof }: the secret and every shop action.
@@ -16,7 +16,7 @@
  * the current round. With the proof, the other app can replay every draw and purchase.
  */
 import { CARDS, type CardId } from '../game/cards.ts';
-import { DRAFT_SIZE } from '../game/draft.ts';
+import { DRAFT_SIZE, offerCards } from '../game/draft.ts';
 import type { Side, Table } from '../game/fight.ts';
 import { recordRound, type RoundRecord } from '../game/history.ts';
 import * as M from '../game/match.ts';
@@ -27,7 +27,11 @@ import { digest, isHex } from './util.ts';
  * Both apps run the fights themselves, so they must agree on the rules. Raise this whenever a change
  * to cards, fights or match rules could alter a result. A test fails if you forget.
  */
-export const RULES = 1;
+export const RULES = 2;
+/** The oldest version whose fights and shop still give the same results as this one. */
+const SAME_FIGHTS_SINCE = 1;
+/** From this version on, each pick is one of three cards. Older matches chose from all of them. */
+const OFFERS_SINCE = 2;
 
 export type Payload =
   | { t: 'host'; name: string; commit: string }
@@ -70,6 +74,8 @@ export interface State {
   hosting: boolean;
   picks: CardId[];
   myTurn: boolean;
+  /** Cards to choose from for the next pick, or null in matches from before there were offers. */
+  offer: CardId[] | null;
   round: number;
   wins: [number, number];
   results: RoundRecord[];
@@ -92,6 +98,9 @@ export const saltFor = (secret: string, round: number) => digest('salt', secret,
 export const sealOf = (round: number, table: Table, salt: string) => digest('table', round, table, salt);
 const seedFor = (secret: string, nonce: string, round: number, theirSalt: string) =>
   parseInt(digest('draws', secret, nonce, round, theirSalt).slice(0, 8), 16) | 0;
+
+const offerFor = (room: string, guest: { commit: string }, n: number, picks: CardId[]) =>
+  offerCards({ state: parseInt(digest('offer', room, guest.commit, n).slice(0, 8), 16) | 0 }, picks);
 
 const isCard = (id: unknown): id is CardId => typeof id === 'string' && Object.hasOwn(CARDS, id);
 const isTable = (t: unknown): t is Table => Array.isArray(t) && t.length === M.SLOTS && t.every((c) => c === null || isCard(c));
@@ -138,7 +147,7 @@ export function derive(room: Room, messages: Message[]): State {
   const me = room.pk, hosting = room.host === me;
   const cheats: string[] = [];
   const s: State = {
-    phase: 'waiting', foe: null, hosting, picks: [], myTurn: false, round: 0, wins: [0, 0], results: [], result: null,
+    phase: 'waiting', foe: null, hosting, picks: [], myTurn: false, offer: null, round: 0, wins: [0, 0], results: [], result: null,
     player: null, rng: null, leftByMe: false, cheats, verified: false, mixedRules: false, auto: [],
   };
   type Of<T extends Payload['t']> = Extract<Payload, { t: T }>;
@@ -155,7 +164,10 @@ export function derive(room: Room, messages: Message[]): State {
   if (!foePk || !guest) return s;
   const hello = hosting ? find(foePk, 'join')[0] : find(foePk, 'host')[0];
   s.foe = { pk: foePk, name: cleanName(hello?.name) };
-  s.mixedRules = messages.some((m) => (m.from === me || m.from === foePk) && m.v !== RULES);
+  const joined = messages.find((m) => m.from === guest && m.p.t === 'join');
+  const offers = (joined?.v ?? RULES) >= OFFERS_SINCE;
+  const oldest = offers ? OFFERS_SINCE : SAME_FIGHTS_SINCE;
+  s.mixedRules = messages.some((m) => (m.from === me || m.from === foePk) && m.p.t !== 'host' && (m.v > RULES || (m.v < oldest && m.p.t !== 'seat')));
 
   /** A side's answer for one step. Sending two different ones is cheating. */
   const only = <T extends Payload['t']>(from: string, t: T, what: string, same?: (p: Of<T>) => boolean): Of<T> | undefined => {
@@ -168,9 +180,12 @@ export function derive(room: Room, messages: Message[]): State {
   const counts: M.Deck = {};
   for (let n = 0; n < DRAFT_SIZE; n++) {
     const by = n % 2 === 0 ? guest : room.host;
+    // Known to both as soon as the guest joins, and the same for both, since it's one deck.
+    s.offer = offers && joined ? offerFor(room.id, joined.p as Of<'join'>, n, s.picks) : null;
     const p = only(by, 'pick', `pick ${n + 1}`, (x) => x.n === n);
     if (!p) break;
     if ((counts[p.id] ?? 0) >= M.MAX_COPIES) { if (by === foePk) cheats.push('They added a card that was already at the limit.'); break; }
+    if (s.offer && !s.offer.includes(p.id) && by === foePk && !s.mixedRules) cheats.push(`They added a card they weren't offered, as pick ${n + 1}.`);
     counts[p.id] = (counts[p.id] ?? 0) + 1;
     s.picks.push(p.id);
   }

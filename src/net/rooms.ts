@@ -142,7 +142,7 @@ export class Rooms {
 
   pick(id: string, card: Extract<Payload, { t: 'pick' }>['id']) {
     const s = this.state(id);
-    if (s?.phase === 'draft' && s.myTurn) this.send(id, { t: 'pick', n: s.picks.length, id: card });
+    if (s?.phase === 'draft' && s.myTurn && (!s.offer || s.offer.includes(card))) this.send(id, { t: 'pick', n: s.picks.length, id: card });
   }
 
   act(id: string, op: Op): boolean {

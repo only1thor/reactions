@@ -31,7 +31,7 @@ test('RULES was raised if fights or match rules changed', () => {
   const limits = [M.DECK_MAX, M.MAX_COPIES, M.HAND_MAX, M.WINS_NEEDED, M.MAX_ROUNDS];
   // Players on different rules would get different results. If this fails because you changed a rule
   // on purpose: raise RULES in src/net/protocol.ts, then update both values here.
-  assert.deepEqual([RULES, digest(fights, shops, limits).slice(0, 16)], [1, '6b4ed6d7f5076695']);
+  assert.deepEqual([RULES, digest(fights, shops, limits).slice(0, 16)], [2, '6b4ed6d7f5076695']);
 });
 
 // --- Two players over an in-memory relay ---------------------------------------
@@ -66,8 +66,10 @@ function draft(a: Rooms, b: Rooms, id: string) {
   for (let guard = 0; guard < 40; guard++) {
     const who = [a, b].find((x) => x.state(id)!.phase === 'draft' && x.state(id)!.myTurn);
     if (!who) return;
-    const have = who.state(id)!.picks;
-    who.pick(id, shuffle(rng, [...CARD_IDS]).find((c) => have.filter((x) => x === c).length < M.MAX_COPIES)!);
+    const s = [a, b].map((x) => x.state(id)!);
+    assert.deepEqual(s[0].offer, s[1].offer);
+    assert.equal(new Set(s[0].offer).size, 3);
+    who.pick(id, shuffle(rng, [...s[0].offer!])[0]);
   }
 }
 /** Shops at random, but only through legal moves. */
@@ -110,7 +112,7 @@ test('one at a time: each player closes the app between turns and carries on fro
   for (let done = 0; done < 2 && turns < 80; turns++) {
     const x = open(turns % 2), s = x.state(id)!;
     done = s.phase === 'over' ? done + 1 : 0;
-    if (s.phase === 'draft' && s.myTurn) x.pick(id, CARD_IDS.find((c) => s.picks.filter((p) => p === c).length < 3)!);
+    if (s.phase === 'draft' && s.myTurn) x.pick(id, s.offer![0]);
     if (s.phase === 'shop') { shop(x, id); x.lock(id); }
   }
   // Sealing must not cost extra visits: 20 picks, then about one visit each per round.
@@ -178,7 +180,7 @@ function tampered(change: { payload?: (p: Payload, cheat: Room, s: State) => Pay
     for (const room of change.first ? [cheat, honest] : [honest, cheat]) {
       const s = derive(room, log);
       if (s.auto.length) { say(room, s.auto[0], s); quiet = false; continue; }
-      if (s.phase === 'draft' && s.myTurn) { say(room, { t: 'pick', n: s.picks.length, id: CARD_IDS.find((c) => s.picks.filter((x) => x === c).length < 3)! }); quiet = false; }
+      if (s.phase === 'draft' && s.myTurn) { say(room, { t: 'pick', n: s.picks.length, id: (s.offer ?? CARD_IDS.filter((c) => s.picks.filter((x) => x === c).length < 3))[0] }, s); quiet = false; }
       else if (s.phase === 'shop') {
         while (room.log.length < s.round) room.log.push([]);
         for (let i = 0; i < 5; i++) for (const op of [['buy', i], ['place', 0, i]] as M.Op[]) if (M.applyOp(s.player!, s.rng!, op)) room.log[s.round - 1].push(op);
@@ -190,7 +192,8 @@ function tampered(change: { payload?: (p: Payload, cheat: Room, s: State) => Pay
   }
   return derive(honest, log);
 }
-const strong: Table = ['H', 'H', 'H', 'He', 'He', 'He', 'C'];
+/** More of one card than any deck can hold twice over, so it is never a fair table. */
+const strong: Table = ['C', 'C', 'C', 'C', 'C', 'C', 'C'];
 
 test('an honest match raises no alarm', () => {
   const s = tampered({});
@@ -208,6 +211,8 @@ test('cheating: every way of lying is noticed', () => {
     ['feeding the other player chosen randomness', /tampered with the randomness/, {
       payload: (p) => (p.t === 'open' ? { ...p, salt: digest('mine') } : p.t === 'lock' ? { ...p, seal: digest('x') } : p) }],
     ['sending two different answers', /changed/, { payload: (p) => (p.t === 'open' ? [p, { ...p, table: strong }] : p) }],
+    ['adding a card that was not offered', /weren't offered/, {
+      payload: (p, _, s) => (p.t === 'pick' && p.n === 4 ? { ...p, id: CARD_IDS.find((c) => !s.offer!.includes(c) && !s.picks.includes(c))! } : p) }],
     ['a made up log of purchases', /doesn't follow|illegal/, { payload: (p) => (p.t === 'proof' ? { ...p, log: p.log.map(() => [['buy', 0], ['buy', 0]] as M.Op[]) } : p) }],
   ];
   for (const [what, reason, change] of cases) {
@@ -221,4 +226,10 @@ test('cheating: every way of lying is noticed', () => {
 test('an honest player on other rules is not accused', () => {
   const s = tampered({ v: RULES + 1, payload: (p) => (p.t === 'proof' ? { ...p, log: [] } : p) });
   assert.deepEqual([s.mixedRules, s.cheats, s.verified], [true, [], false]);
+});
+
+test('a match started before there were offers can still be finished', () => {
+  // The guest joined with version 1 and picked cards freely, then both updated.
+  const s = tampered({ v: 1 });
+  assert.deepEqual([s.phase, s.offer, s.mixedRules, s.cheats, s.verified], ['over', null, false, [], true]);
 });
