@@ -47,6 +47,7 @@ npm run build      # type check and build to dist/
 - `src/net/protocol.ts`: how a match between two players works, including the cheating checks. No networking in it.
 - `src/net/rooms.ts`, `src/net/relay.ts`: invites, encryption, saving and relays. Adapted from daily-dungeon-dive.
 - `src/style.css`: colours are variables at the top, one set for light and one for dark. Fights always use the dark set.
+- `src/ui/navigation.ts`: makes the back button move between screens.
 - `src/ui/`, `src/main.ts`: screens and fight animation.
 
 ## Balance

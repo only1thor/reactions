@@ -12,6 +12,7 @@ import { playFight } from './ui/fight-view.ts';
 import type { State } from './net/protocol.ts';
 import { Pool } from './net/relay.ts';
 import { DEFAULT_RELAYS, readInvite, Rooms, type Invite } from './net/rooms.ts';
+import { Trail } from './ui/navigation.ts';
 import { breakdown, cardLine, headline } from './ui/stats.ts';
 import { atom, colorOf, details, LOGO, tile } from './ui/tile.ts';
 
@@ -64,6 +65,8 @@ let notice = '';
 let deckPick: CardId | null = null;
 let pick: { zone: Zone; i: number } | null = null;
 let onLeaveFight: (() => void) | null = null;
+/** Whether the fight on screen counts and hasn't finished yet. */
+let mustFinish = false;
 
 /** Opponent id for shared deck matches, where the deck comes from the draft. */
 const SHARED = 'shared';
@@ -216,13 +219,14 @@ function historyScreen() {
 }
 
 /** Plays a recorded round, then hands over to `done`. */
-function watch(r: RoundRecord, name: string, done: (fight: Fight) => void) {
+function watch(r: RoundRecord, name: string, done: (fight: Fight) => void, counts = false) {
   const fight = replayFight(r);
   document.body.classList.add('lights-off');
   onLeaveFight?.();
   let live = true;
-  onLeaveFight = () => { live = false; };
-  playFight(app, fight, name, r.round, save.speed, (s) => { save.speed = s; persist(); }, () => live && done(fight));
+  onLeaveFight = () => { live = false; mustFinish = false; };
+  mustFinish = counts;
+  playFight(app, fight, name, r.round, save.speed, (s) => { save.speed = s; persist(); }, () => { if (live) { mustFinish = false; done(fight); } });
 }
 
 function replay(key: string, ri: number) {
@@ -408,7 +412,7 @@ function startFight() {
   aiTurn(m, 1);
   const record = recordRound(m.round, [m.players[0].table, m.players[1].table]);
   pick = null;
-  watch(record, foe().name, (fight) => results(record, fight));
+  watch(record, foe().name, (fight) => results(record, fight), true);
 }
 
 function results(record: RoundRecord, fight: Fight) {
@@ -519,11 +523,11 @@ function joinScreen() {
   app.querySelector('input')!.focus();
 }
 
-function openInvite(text: string): boolean {
+function openInvite(text: string, swap = false): boolean {
   const found = readInvite(text);
   if (!found) return false;
   invite = found;
-  if (rooms.get(found.id)) { roomId = found.id; go('room'); } else go('join');
+  if (rooms.get(found.id)) { roomId = found.id; go('room', swap); } else go('join', swap);
   return true;
 }
 
@@ -539,7 +543,7 @@ function submit(form: string) {
 
 function roomScreen() {
   const id = roomId!, room = rooms.get(id), s = room && rooms.state(id);
-  if (!room || !s) { screen = 'home'; return homeScreen(); }
+  if (!room || !s) return;
   const who = esc(s.foe?.name ?? ''), at = status(id);
   const page = (title: string, body: string) => {
     app.innerHTML = `<div class="page narrow"><header class="top"><button class="plain" data-do="home">Home</button></header>${alerts(s)}<h2>${title}</h2>${body}<p class="net">${netLine()}</p></div>`;
@@ -589,7 +593,7 @@ function watchNext() {
       rooms.update(id, { archived: true });
     }
     show(f);
-  });
+  }, true);
 }
 
 // --- The optional introduction ---------------------------------------------------
@@ -663,14 +667,36 @@ function help() {
 function render() {
   onLeaveFight?.(); onLeaveFight = null;
   document.body.classList.remove('lights-off');
-  if (screen === 'shop' && !save.match) screen = 'menu';
+  // A step back can lead to something that is over by now.
+  if ((screen === 'shop' && !save.match) || (screen === 'draft' && !save.draft)) return go('menu');
+  if ((screen === 'join' && !invite) || (screen === 'room' && !(roomId && rooms.get(roomId)))) return go('home');
   if (screen !== 'room') roomId = null;
   const y = scrollY;
   ({ home: homeScreen, invite: inviteScreen, join: joinScreen, room: roomScreen, menu: menuScreen, deck: deckScreen, opponent: opponentScreen, shop: shopScreen, history: historyScreen, draft: draftScreen, intro: introScreen })[screen]();
   scrollTo(0, y);
 }
 
-function go(to: Screen) { screen = to; pick = null; deckPick = null; render(); scrollTo(0, 0); }
+function go(to: Screen, swap = false) {
+  const place = { screen: to, ...(to === 'room' && { room: roomId! }) };
+  if (swap) trail.swap(place); else trail.go(place);
+  show(to);
+}
+function show(to: Screen) { screen = to; pick = null; deckPick = null; render(); scrollTo(0, 0); }
+
+/** For the back button: closes a dialog, fight or card details first, if there is one. */
+function closeTop(): boolean {
+  const dialog = document.querySelector('dialog');
+  if (dialog) dialog.close();
+  // Leaving a fight that counts would be a way out of losing it, so go to the result instead.
+  else if (mustFinish) app.querySelector<HTMLElement>('[data-skip]')!.click();
+  else if (document.body.classList.contains('lights-off')) render();
+  else if (pick || deckPick) { pick = deckPick = null; render(); }
+  else return false;
+  return true;
+}
+
+const trail = new Trail<Screen>('home', (to) => { roomId = to.room ?? null; show(to.screen); }, closeTop);
+
 
 const actions: Record<string, (el: HTMLElement) => void> = {
   help,
@@ -821,16 +847,19 @@ addEventListener('online', () => relays.wake());
 document.addEventListener('visibilitychange', () => { if (!document.hidden) relays.wake(); });
 
 /** Opens an invite from the address bar, then takes it out again: the link holds the key to the game. */
-function fromAddress(): boolean {
+function fromAddress(running = false): boolean {
   if (!location.hash.startsWith('#/join/')) return false;
   const { hash } = location;
-  history.replaceState(null, '', location.pathname + location.search);
-  if (openInvite(hash)) return true;
+  const clean = location.pathname + location.search;
+  if (running) trail.added(clean); else history.replaceState(history.state, '', clean);
+  if (openInvite(hash, running)) return true;
   notice = 'That invite link is incomplete. Ask your friend to send it again.';
   return false;
 }
-addEventListener('hashchange', () => { if (!fromAddress() && notice) go('home'); });
+addEventListener('hashchange', () => { if (!fromAddress(true) && notice) go('home'); });
 
+roomId = trail.here.room ?? null;
+screen = trail.here.screen;
 if (!fromAddress()) render();
 countTurns();
 if (import.meta.env.PROD && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js');
