@@ -13,19 +13,30 @@ import type { State } from './net/protocol.ts';
 import { Pool } from './net/relay.ts';
 import { DEFAULT_RELAYS, readInvite, Rooms, type Invite } from './net/rooms.ts';
 import { breakdown, cardLine, headline } from './ui/stats.ts';
-import { atom, details, LOGO, tile } from './ui/tile.ts';
+import { atom, colorOf, details, LOGO, tile } from './ui/tile.ts';
 
 type Zone = 'draw' | 'hand' | 'table' | 'foe';
 type Level = 'easy' | 'normal';
-interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean; game: GameRecord | null; history: GameRecord[]; draft: Draft | null; name: string; introDone: boolean }
+type Theme = 'auto' | 'light' | 'dark';
+interface Save { deck: M.Deck; match: M.Match | null; foe: string; level: Level; speed: number; beaten: string[]; seenHelp: boolean; game: GameRecord | null; history: GameRecord[]; draft: Draft | null; name: string; introDone: boolean; theme: Theme }
 
 const KEY = 'elements-v1';
-const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false, game: null, history: [], draft: null, name: '', introDone: false };
+const fresh: Save = { deck: { ...PRESETS[0].deck }, match: null, foe: 'steel', level: 'easy', speed: 1, beaten: [], seenHelp: false, game: null, history: [], draft: null, name: '', introDone: false, theme: 'auto' };
 let save: Save = fresh;
 try { save = { ...fresh, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }; } catch { /* unreadable save: start over */ }
 // Drafts saved before there were offers.
 if (save.draft && !save.draft.offer) save.draft.offer = turn(save.draft) === null ? [] : offerCards(save.draft.rng, save.draft.picks);
 const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch { /* private mode: play without saving */ } };
+
+/** index.html does the same before the first paint, so the page never flashes in the wrong colours. */
+const prefersDark = matchMedia('(prefers-color-scheme: dark)');
+function applyTheme() {
+  const dark = save.theme === 'dark' || (save.theme === 'auto' && prefersDark.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelector<HTMLMetaElement>('meta[name=theme-color]')!.content = dark ? '#0f1a20' : '#e6ece8';
+}
+prefersDark.addEventListener('change', applyTheme);
+applyTheme();
 
 const app = document.getElementById('app')!;
 /** Names come from other players, so they must never be used as HTML as they are. */
@@ -277,6 +288,14 @@ function statsDialog(side: Side = 0) {
   d.showModal();
 }
 
+/** Where the card details were open last time, so they only slide in when they appear. */
+let boxAt = '';
+/** Details beside a block in the element's colour. Always the same size, so it is as easy to spot for every card. */
+function infoBox(id: CardId, owned: (CardId | null)[], did: string, slide: string, close = '') {
+  return `<div class="info framed ${slide}" style="--c:${colorOf(id)}"><div class="mark" aria-hidden="true"><small>${CARDS[id].number}</small>${id}</div>
+    <div class="body">${close}${details(id, owned, did)}</div></div>`;
+}
+
 function shopScreen() {
   const m = table()!, p = m.player;
   const online = screen === 'room', sealed = online && rooms.state(roomId!)!.phase === 'sealed';
@@ -306,8 +325,10 @@ function shopScreen() {
 
   // Details stay clear of the cards being handled: above them for your own, below for the opponent's.
   const above = at && pick!.zone !== 'foe';
+  const where = !at ? '' : above ? 'top' : 'bottom', slide = where !== boxAt ? `from-${where}` : '';
+  boxAt = where;
   app.innerHTML = `<div class="page shop">
-    <div class="peek">${above ? `<div class="info"><button class="plain" data-do="unpick" aria-label="Close card details">Close</button>${details(at, p.table, did)}</div>` : ''}</div>
+    <div class="peek">${above ? infoBox(at, p.table, did, slide, '<button class="plain" data-do="unpick" aria-label="Close card details">Close</button>') : ''}</div>
     <div class="overview"><header class="top"><div><b>Round ${m.round}</b> vs ${m.foe}</div><div class="score" aria-label="You ${m.wins[0]}, opponent ${m.wins[1]}, first to ${M.WINS_NEEDED}">
       ${m.wins[0]}<small>–</small>${m.wins[1]}</div><button class="plain" data-do="${online ? 'home' : 'quit'}">${online ? 'Home' : 'Leave'}</button></header>
     ${online ? alerts(rooms.state(roomId!)!) : ''}
@@ -324,7 +345,7 @@ function shopScreen() {
     <section><h2>Hand <small>${p.hand.length} of ${M.HAND_MAX}</small></h2>
       <div class="row hand">${p.hand.map((id, i) => tile(id, { small: true, selected: sel('hand', i), attrs: attrs('hand', i) })).join('') || '<p class="empty">Cards you buy when your table is full land here.</p>'}</div></section>
     ${online ? '<button class="plain small" data-do="leave-room">Give up this match</button>' : ''}
-    <footer class="dock">${at && !above ? `<div class="info">${details(at, p.table, did)}</div>` : ''}
+    <footer class="dock">${at && !above ? infoBox(at, p.table, did, slide) : ''}
       <div class="dockrow">${action || '<span class="hint">Tap a card to see what it does</span>'}
       ${sealed ? '' : `<button class="go fightgo" data-do="${online ? 'lock' : 'fight'}"${p.table.some(Boolean) ? '' : ' disabled'}>${online ? 'Lock in' : 'Fight'}</button>`}</div></footer></div>`;
   if (sealed) app.querySelectorAll('.dockrow button').forEach((b) => b.remove());
@@ -613,7 +634,9 @@ function menuScreen() {
     ${save.match ? item('next', 'Continue your match', `Round ${save.match.round} against ${foe().name}, ${save.match.wins[0]}–${save.match.wins[1]}`) : ''}
     ${item('draft', save.draft ? 'Continue your shared deck draft' : 'Shared deck', `Draft with a computer rival, ${PICKS_EACH} cards each, then both play the same deck.`)}
     ${item('to-deck', 'Your own deck', 'Build any deck you like and take on one of 8 opponents.')}</div>
-    <h2>More</h2><div class="foes">${item('intro', 'See how it works', 'Two short fights that show the idea. Takes a minute.')}${item('history', 'Past games', 'Watch any round again.')}${item('help', 'How to play', 'The rules, reactions and effects.')}</div></div>`;
+    <h2>More</h2><div class="foes">${item('intro', 'See how it works', 'Two short fights that show the idea. Takes a minute.')}${item('history', 'Past games', 'Watch any round again.')}${item('help', 'How to play', 'The rules, reactions and effects.')}</div>
+    <h2>Appearance</h2><div class="toggle" role="group" aria-label="Appearance">${([['auto', 'Same as device'], ['light', 'Light'], ['dark', 'Dark']] as const)
+      .map(([id, name]) => `<button data-do="theme" data-id="${id}" aria-pressed="${save.theme === id}">${name}</button>`).join('')}</div></div>`;
 }
 
 function help() {
@@ -687,6 +710,7 @@ const actions: Record<string, (el: HTMLElement) => void> = {
     startMatch(SHARED, [deck, deck]);
   },
   pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); uncover(); },
+  theme: (el) => { save.theme = el.dataset.id as Theme; persist(); applyTheme(); render(); },
   unpick: () => { pick = null; render(); },
   buy: () => {
     const t = table()!;
