@@ -63,6 +63,11 @@ button:focus-visible { outline: 3px solid var(--water); outline-offset: 2px; }
 .hint { color: var(--soft); font-size: .9rem; flex: 1; }
 .info { margin-bottom: .7rem; line-height: 1.35; font-size: .92rem; max-height: 34dvh; overflow-y: auto; }
 .info h3 small { font-weight: 500; color: var(--soft); margin-left: .5rem; font-size: .85rem; }
+.peek { --pad: max(.6rem, env(safe-area-inset-top)); position: sticky; top: var(--pad); z-index: 6; height: 0; margin: 0 -.75rem -.8rem; }
+.peek .info { position: absolute; inset: calc(-1 * var(--pad)) 0 auto; margin: 0; padding: max(.7rem, env(safe-area-inset-top)) .75rem .7rem; max-height: var(--peek); background: var(--panel); border-bottom: 1.5px solid var(--line); box-shadow: 0 6px 14px #14232b22; }
+.peek .plain { float: right; margin: -.4rem -.2rem 0 .5rem; }
+/* Always tall enough for the details to open over it without reaching the draw. */
+.shop { --peek: min(36dvh, 16rem); } .overview { display: grid; gap: inherit; align-content: start; min-height: var(--peek); }
 .recipes { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .4rem; }
 .recipes li { display: grid; grid-template-columns: auto 1fr; gap: .6rem; align-items: center; }
 .atoms { display: flex; gap: .2rem; }

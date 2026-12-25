@@ -304,8 +304,11 @@ function shopScreen() {
     action = `<span class="hint">Tap another slot to swap</span><button data-do="pickup"${p.hand.length >= M.HAND_MAX ? ' disabled' : ''}>Take back to hand</button>`;
   }
 
+  // Details stay clear of the cards being handled: above them for your own, below for the opponent's.
+  const above = at && pick!.zone !== 'foe';
   app.innerHTML = `<div class="page shop">
-    <header class="top"><div><b>Round ${m.round}</b> vs ${m.foe}</div><div class="score" aria-label="You ${m.wins[0]}, opponent ${m.wins[1]}, first to ${M.WINS_NEEDED}">
+    <div class="peek">${above ? `<div class="info"><button class="plain" data-do="unpick" aria-label="Close card details">Close</button>${details(at, p.table, did)}</div>` : ''}</div>
+    <div class="overview"><header class="top"><div><b>Round ${m.round}</b> vs ${m.foe}</div><div class="score" aria-label="You ${m.wins[0]}, opponent ${m.wins[1]}, first to ${M.WINS_NEEDED}">
       ${m.wins[0]}<small>–</small>${m.wins[1]}</div><button class="plain" data-do="${online ? 'home' : 'quit'}">${online ? 'Home' : 'Leave'}</button></header>
     ${online ? alerts(rooms.state(roomId!)!) : ''}
     ${sealed ? `<p class="waiting"><b>Your table is locked in.</b> The fight starts when ${m.foe} is ready. You can close the app and come back later.</p>` : ''}
@@ -313,18 +316,26 @@ function shopScreen() {
       <button class="best" data-do="stats"><span>${headline(last!.fight.stats[0])}</span><u>Round stats</u></button></section>` : ''}
     <section><h2>${scouted ? 'Their table last round' : 'Their table'}</h2>
       ${scouted ? `<div class="row">${seen.map((id, i) => id ? tile(id, { small: true, selected: sel('foe', i), attrs: attrs('foe', i) }) : '<div class="slot"></div>').join('')}</div>`
-        : '<p class="empty">You see it after the first fight.</p>'}</section>
+        : '<p class="empty">You see it after the first fight.</p>'}</section></div>
     ${sealed ? '' : `<section class="market"><h2><span class="budget"><b>${p.budget}</b> to spend</span>
       <button data-do="pool">Deck</button><button data-do="reroll"${p.budget < M.REROLL_COST ? ' disabled' : ''}>New draw for ${M.REROLL_COST}</button></h2>
       <div class="draw">${p.draw.map((id, i) => id ? tile(id, { cost: true, selected: sel('draw', i), disabled: CARDS[id].cost > p.budget, attrs: attrs('draw', i) }) : '<div class="slot sold"></div>').join('')}</div></section>`}
-    <section><h2>Your table</h2><div class="row mine">${slots}</div></section>
+    <section class="own"><h2>Your table</h2><div class="row mine">${slots}</div></section>
     <section><h2>Hand <small>${p.hand.length} of ${M.HAND_MAX}</small></h2>
       <div class="row hand">${p.hand.map((id, i) => tile(id, { small: true, selected: sel('hand', i), attrs: attrs('hand', i) })).join('') || '<p class="empty">Cards you buy when your table is full land here.</p>'}</div></section>
     ${online ? '<button class="plain small" data-do="leave-room">Give up this match</button>' : ''}
-    <footer class="dock">${at ? `<div class="info">${details(at, p.table, did)}</div>` : ''}
+    <footer class="dock">${at && !above ? `<div class="info">${details(at, p.table, did)}</div>` : ''}
       <div class="dockrow">${action || '<span class="hint">Tap a card to see what it does</span>'}
       ${sealed ? '' : `<button class="go fightgo" data-do="${online ? 'lock' : 'fight'}"${p.table.some(Boolean) ? '' : ' disabled'}>${online ? 'Lock in' : 'Fight'}</button>`}</div></footer></div>`;
   if (sealed) app.querySelectorAll('.dockrow button').forEach((b) => b.remove());
+}
+
+/** If the page is scrolled so far that the details cover the cards in use, scroll back just enough. */
+function uncover() {
+  const box = app.querySelector('.peek .info'), cards = app.querySelector(pick?.zone === 'draw' ? '.market' : '.own');
+  if (!box || !cards) return;
+  const hidden = box.getBoundingClientRect().bottom + 8 - cards.getBoundingClientRect().top;
+  if (hidden > 0) scrollBy(0, -hidden);
 }
 
 /** What is left in the deck, to weigh up a new draw. Never reveals the order. */
@@ -675,7 +686,8 @@ const actions: Record<string, (el: HTMLElement) => void> = {
     save.draft = null;
     startMatch(SHARED, [deck, deck]);
   },
-  pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); },
+  pick: (el) => { choose(el.dataset.zone as Zone, Number(el.dataset.i)); render(); uncover(); },
+  unpick: () => { pick = null; render(); },
   buy: () => {
     const t = table()!;
     if (!pick || !t.act(['buy', pick.i])) return;
@@ -689,7 +701,7 @@ const actions: Record<string, (el: HTMLElement) => void> = {
     } else {
       // No room: keep it in hand, selected, so tapping a card on the table swaps it in.
       pick = { zone: 'hand', i: hand.length - 1 };
-      render();
+      render(); uncover();
     }
   },
   recycle: () => { if (pick) table()!.act(['recycle', pick.i]); pick = null; render(); },
