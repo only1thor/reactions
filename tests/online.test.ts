@@ -233,3 +233,46 @@ test('a match started before there were offers can still be finished', () => {
   const s = tampered({ v: 1 });
   assert.deepEqual([s.phase, s.offer, s.mixedRules, s.cheats, s.verified], ['over', null, false, [], true]);
 });
+
+test('rematch: with the same deck or a new draft, straight from the finished match', () => {
+  for (const same of [true, false]) {
+    const { wire, host, guest, id } = pair();
+    draft(host, guest, id);
+    finish(host, guest, id);
+    const deck = guest.state(id)!.picks;
+    // The guest asks this time, so the roles are swapped.
+    const room = guest.rematch(id, same)!;
+    assert.equal(guest.state(room.id)!.phase, 'waiting');
+    assert.equal(guest.rematch(id, same), null, 'only once');
+    assert.deepEqual([host.state(id)!.rematch!.mine, host.state(id)!.rematch!.same, host.get(room.id)], [false, same, undefined]);
+    assert.equal(host.acceptRematch(id)!.id, room.id);
+    assert.ok(!JSON.stringify(wire.log).includes(room.key), 'the new key is not readable');
+    if (same) assert.deepEqual([host.state(room.id)!.picks, host.state(room.id)!.phase], [deck, 'shop']);
+    else draft(host, guest, room.id);
+    finish(host, guest, room.id);
+    for (const x of [host, guest]) { const s = x.state(room.id)!; assert.deepEqual([s.phase, s.cheats, s.verified], ['over', [], true]); }
+  }
+});
+
+test('rematch: if both ask at the same moment, they end up in one match', () => {
+  const { wire, host, guest, id } = pair();
+  draft(host, guest, id);
+  finish(host, guest, id);
+  // Neither hears the other until both have asked.
+  const subs = [...wire.subs];
+  wire.subs.clear();
+  const before = wire.log.length;
+  host.rematch(id, true); guest.rematch(id, false);
+  for (const e of wire.log.slice(before)) for (const s of [...new Set([...subs, ...wire.subs])]) s.onEvent(e, 'w');
+  const [a, b] = [host, guest].map((x) => x.list.filter((r) => r.id !== id));
+  assert.deepEqual([a.length, b.length, a[0].id, a[0].deck], [1, 1, b[0].id, b[0].deck]);
+  assert.ok(host.state(a[0].id)!.foe && guest.state(a[0].id)!.foe);
+});
+
+test('rematch: a request that was taken back is shown as such to whoever accepts it', () => {
+  const { host, guest, id } = pair();
+  draft(host, guest, id);
+  finish(host, guest, id);
+  host.remove(host.rematch(id, true)!.id);
+  assert.equal(guest.state(guest.acceptRematch(id)!.id)!.phase, 'left');
+});

@@ -5,6 +5,7 @@
  */
 import { finalizeEvent, generateSecretKey, getPublicKey, verifyEvent, type NostrEvent } from 'nostr-tools/pure';
 import * as nip44 from 'nostr-tools/nip44';
+import { DRAFT_SIZE } from '../game/draft.ts';
 import type { Op } from '../game/match.ts';
 import { act, commitTo, derive, isPayload, lockIn, RULES, type Message, type Payload, type Room, type State } from './protocol.ts';
 import type { Relays } from './relay.ts';
@@ -14,7 +15,7 @@ import { bytesToHex, decode64, encode64, hexToBytes, isHex, randomHex } from './
 export const KIND = 4763;
 /** Relays may delete messages after this. Each device keeps its own copy. */
 const EXPIRY_DAYS = 90;
-const ENDED_DAYS = 7;
+const ENDED_DAYS = 30;
 export const DEFAULT_RELAYS = [
   'wss://relay.damus.io', 'wss://nos.lol', 'wss://relay.primal.net', 'wss://nostr.mom', 'wss://relay.snort.social',
 ];
@@ -85,7 +86,7 @@ export class Rooms {
 
   // --- Starting and leaving
 
-  private add(at: Pick<Room, 'id' | 'key' | 'relays' | 'created'> & { host?: string }, name: string): Room {
+  private add(at: Pick<Room, 'id' | 'key' | 'relays' | 'created' | 'deck' | 'rival'> & { host?: string }, name: string): Room {
     const sk = generateSecretKey(), pk = getPublicKey(sk);
     const room: Room = {
       ...at, host: at.host ?? pk, sk: bytesToHex(sk), pk, name: name.trim().slice(0, 20) || 'Someone',
@@ -103,13 +104,38 @@ export class Rooms {
     return room;
   }
 
-  join(invite: Invite, name: string): Room {
+  join(invite: Invite, name: string, extra: Pick<Room, 'deck' | 'rival'> = {}): Room {
     const known = this.get(invite.id);
     if (known) return known;
     const { id, key, host, relays, created } = invite;
-    const room = this.add({ id, key, host, relays, created }, name);
+    const room = this.add({ id, key, host, relays, created, ...extra }, name);
     this.send(id, { t: 'join', name: room.name, commit: commitTo(room.secret), nonce: room.nonce });
     return room;
+  }
+
+  /** Whether the other player's app still listens to this finished match, so a rematch request would arrive. */
+  canRematch(id: string) {
+    const s = this.state(id);
+    return !!s?.foe && (s.phase === 'over' || s.phase === 'left') && !s.rematch && this.active().some((r) => r.id === id);
+  }
+
+  /** Ask for a rematch: opens a new room and hands its key over inside the finished match. */
+  rematch(id: string, same: boolean): Room | null {
+    const old = this.get(id)!, s = this.state(id)!;
+    if (!this.canRematch(id) || (same && s.picks.length !== DRAFT_SIZE)) return null;
+    const room = this.add({
+      id: randomHex(16), key: randomHex(32), relays: old.relays, created: Date.now(), rival: s.foe!.name, ...(same && { deck: s.picks }),
+    }, old.name);
+    this.send(room.id, { t: 'host', name: room.name, commit: commitTo(room.secret) });
+    this.send(id, { t: 'rematch', id: room.id, key: room.key, host: room.pk, same });
+    return room;
+  }
+
+  acceptRematch(id: string): Room | null {
+    const old = this.get(id)!, s = this.state(id)!, r = s.rematch;
+    if (!r || r.mine) return null;
+    return this.join({ id: r.id, key: r.key, host: r.host, name: s.foe!.name, relays: old.relays, created: Date.now() }, old.name,
+      { rival: s.foe!.name, ...(r.same && { deck: s.picks }) });
   }
 
   link(room: Room, base: string): string {
@@ -124,8 +150,10 @@ export class Rooms {
     if (!room) return;
     const mine = (this.events.get(id) ?? []).filter((e) => e.pubkey === room.pk);
     const s = this.state(id)!;
+    // A rematch request can't be taken back, but whoever accepts it is told.
+    if (room.rival && s.phase === 'waiting') this.relays.publish(this.event(room, { t: 'leave' }));
     // Leave the messages up while the other player may still need them.
-    if (mine.length && s.phase === 'waiting') {
+    if (mine.length && s.phase === 'waiting' && !room.rival) {
       this.relays.publish(finalizeEvent({
         kind: 5, created_at: Math.floor(Date.now() / 1000), content: '',
         tags: [...mine.map((e) => ['e', e.id]), ['k', String(KIND)]],
@@ -167,15 +195,18 @@ export class Rooms {
   // --- Messages
 
   private send(id: string, p: Payload) {
-    const room = this.get(id)!;
-    const now = Math.floor(Date.now() / 1000);
-    const e = finalizeEvent({
-      kind: KIND, created_at: now,
-      content: nip44.v2.encrypt(JSON.stringify({ ...p, sid: id, v: RULES }), hexToBytes(room.key)),
-      tags: [['s', id], ['expiration', String(now + EXPIRY_DAYS * 86400)], ['alt', 'Encrypted move in a private card game']],
-    }, hexToBytes(room.sk));
+    const e = this.event(this.get(id)!, p);
     this.receive(e);
     this.relays.publish(e);
+  }
+
+  private event(room: Room, p: Payload): NostrEvent {
+    const now = Math.floor(Date.now() / 1000);
+    return finalizeEvent({
+      kind: KIND, created_at: now,
+      content: nip44.v2.encrypt(JSON.stringify({ ...p, sid: room.id, v: RULES }), hexToBytes(room.key)),
+      tags: [['s', room.id], ['expiration', String(now + EXPIRY_DAYS * 86400)], ['alt', 'Encrypted move in a private card game']],
+    }, hexToBytes(room.sk));
   }
 
   /** Check, decrypt and keep an event. Returns the room id if it was new. */
@@ -210,7 +241,13 @@ export class Rooms {
     const room = this.get(id)!, s = this.state(id)!;
     if (s.results.length > room.results.length) { room.results = s.results; this.save(); }
     const [next] = s.auto;
-    if (next) this.send(id, next);
+    if (next) return this.send(id, next);
+    // We both asked at once and theirs was chosen. I clearly want one, so join theirs and drop mine.
+    const r = s.rematch;
+    if (r && !r.mine && !this.get(r.id)) {
+      const asked = (this.messages.get(id) ?? []).find((m) => m.from === room.pk && m.p.t === 'rematch')?.p as { id: string } | undefined;
+      if (asked && this.state(asked.id)?.phase === 'waiting') { this.remove(asked.id); this.acceptRematch(id); }
+    }
   }
 
   // --- Syncing

@@ -17,6 +17,7 @@ New players can try an optional one minute introduction, from the home screen or
 - **Messages** go through public nostr relays, encrypted (NIP-44) with a key that exists only in the invite link. Keys are made for one match and never reused. Relays can see that two keys exchange messages, and when, but not what they say.
 - **Tables stay secret** until both players have locked in: the first sends only a fingerprint of their table.
 - **Luck is shared**: each player's shuffles depend on random numbers from both, so nobody can choose theirs. After the match, each app replays the other's draws and purchases, and tells its player if something doesn't add up.
+- **Rematches** open a new match with new keys. The request travels inside the finished one, so no new link is needed.
 - **What it can't catch**: a modified app could look ahead at its own new draws within the current round.
 - Games live in the browser they were started in. Clearing its data loses them.
 

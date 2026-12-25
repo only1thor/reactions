@@ -415,6 +415,9 @@ function startFight() {
   watch(record, foe().name, (fight) => results(record, fight), true);
 }
 
+/** The deck of the shared deck match that just ended, for playing it again. */
+let lastShared: M.Deck | null = null;
+
 function results(record: RoundRecord, fight: Fight) {
   const m = save.match!, w = record.winner;
   const opponent = foe();
@@ -426,6 +429,9 @@ function results(record: RoundRecord, fight: Fight) {
   else {
     if (end === 0) save.beaten = [...new Set([...save.beaten, `${opponent.id}:${save.level}`])];
     save.history = archive(save.history, save.game, end);
+    // Every card is always somewhere, so together they are the deck.
+    const p = m.players[0];
+    if (opponent.id === SHARED) lastShared = M.tableCounts([...p.pile, ...p.discard, ...p.draw, ...p.hand, ...p.table]);
     save.match = save.game = null;
   }
   persist();
@@ -434,7 +440,7 @@ function results(record: RoundRecord, fight: Fight) {
   const show = (f: Fight) => {
     const el = sheet(title, `${m.wins[0]}–${m.wins[1]}, first to ${M.WINS_NEEDED}. ${verdict(f)}`, f,
       `<button data-watch>Watch again</button>${end === null ? '<button class="go" data-do="next">Next round</button>'
-        : `<button data-do="${opponent.id === SHARED ? 'menu' : 'to-deck'}">${opponent.id === SHARED ? 'Menu' : 'Change deck'}</button><button class="go" data-do="${opponent.id === SHARED ? 'draft' : 'opponents'}">${opponent.id === SHARED ? 'New draft' : 'Play again'}</button>`}`);
+        : `<button data-do="${opponent.id === SHARED ? 'menu' : 'to-deck'}">${opponent.id === SHARED ? 'Menu' : 'Change deck'}</button><button class="go" data-do="${opponent.id === SHARED ? 'draft' : 'opponents'}">${opponent.id === SHARED ? 'New draft' : 'Play again'}</button>${opponent.id === SHARED ? '<button data-do="same-deck">Same deck again</button>' : ''}`}`);
     el.querySelector('[data-watch]')!.addEventListener('click', () => watch(record, opponent.name, show));
   };
   show(fight);
@@ -475,8 +481,9 @@ const alerts = (s: State) => {
 function status(id: string): { mine: boolean; text: string } {
   const room = rooms.get(id)!, s = rooms.state(id)!, who = esc(s.foe?.name ?? '');
   if (s.results.length > room.watched) return { mine: true, text: `Round ${room.watched + 1} is ready to watch` };
+  if (s.rematch && !s.rematch.mine && !rooms.get(s.rematch.id)) return { mine: true, text: `${who} wants a rematch` };
   switch (s.phase) {
-    case 'waiting': return { mine: false, text: 'Waiting for someone to use your invite' };
+    case 'waiting': return room.rival ? { mine: false, text: `Waiting for ${esc(room.rival)} to accept the rematch` } : { mine: false, text: 'Waiting for someone to use your invite' };
     case 'taken': return { mine: false, text: 'Someone else took the seat' };
     case 'draft': return s.myTurn ? { mine: true, text: `Your pick, card ${s.picks.length + 1} of ${PICKS_EACH * 2}` } : { mine: false, text: `Waiting for ${who} to pick` };
     case 'seating': return { mine: false, text: `Waiting for ${who} to open the game` };
@@ -496,7 +503,7 @@ function homeScreen() {
     ${save.introDone ? '' : '<button class="wide" data-do="intro">First time? See how it works</button>'}
     ${notice ? `<div class="alert mild"><p>${notice}</p></div>` : ''}
     ${games.length ? `<section><h2>Your games</h2><div class="games-list">${games.map(({ room, s, at }) => `<div class="game-row${at.mine ? ' mine' : ''}">
-      <button data-do="open-room" data-id="${room.id}"><b>${s.foe ? esc(s.foe.name) : 'New game'}</b><span>${at.text}</span>${s.cheats.length ? '<em>Possible cheating</em>' : ''}</button>
+      <button data-do="open-room" data-id="${room.id}"><b>${s.foe ? esc(s.foe.name) : room.rival ? esc(room.rival) : 'New game'}</b><span>${at.text}</span>${s.cheats.length ? '<em>Possible cheating</em>' : ''}</button>
       ${['over', 'left', 'taken', 'waiting'].includes(s.phase) && !(s.results.length > room.watched) ? `<button class="plain" data-do="forget" data-id="${room.id}" aria-label="Remove this game">Remove</button>` : ''}</div>`).join('')}</div></section>` : ''}
     <section class="paste"><label for="link">Got an invite link?</label><div class="dockrow"><input id="link" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste it here" /><button data-do="paste">Join</button></div></section>
     <p class="net">${netLine()}</p></div>`;
@@ -562,6 +569,9 @@ function roomScreen() {
     });
   }
   if (s.phase === 'shop' || s.phase === 'sealed') return shopScreen();
+  if (s.phase === 'waiting' && room.rival) {
+    return page(`You asked ${esc(room.rival)} for a rematch`, `<p class="lead">${room.deck ? 'You will both play the same deck as last time.' : 'You will draft a new deck together.'} They see your request the next time they open the game. You can close the app while you wait.</p>`);
+  }
   if (s.phase === 'waiting') {
     return page('Send this invite to a friend', `<button class="go wide" data-do="share">Share invite link</button>
       <div class="dockrow"><button data-do="copy">Copy link</button><button data-do="qr" aria-expanded="false">Show QR code</button></div><div class="qr" hidden></div>
@@ -570,10 +580,23 @@ function roomScreen() {
   if (s.phase === 'over') {
     const check = s.cheats.length || s.mixedRules ? '' : s.verified ? `Fair play checked: every card ${who} drew and bought adds up.` : `${who}'s draws and purchases will be checked when they next open the game.`;
     return page(s.result === 0 ? `You beat ${who}` : s.result === 1 ? `${who} beat you` : `You and ${who} drew`,
-      `<p class="lead">${s.wins[0]}–${s.wins[1]} after ${s.results.length} rounds. ${check}</p><div class="rounds">${roundButtons(s.results, 'live')}</div><button class="go wide" data-do="new-game">Start a new game</button>`);
+      `<p class="lead">${s.wins[0]}–${s.wins[1]} after ${s.results.length} rounds. ${check}</p><div class="rounds">${roundButtons(s.results, 'live')}</div>${rematchButtons(id, s)}`);
   }
   return page(at.text, `<p class="lead">${s.phase === 'taken' ? 'This invite was already used by someone else. Ask for a new one.' : s.phase === 'seating' ? 'The deck is ready. Come back later to start buying.' : 'This match is finished.'}</p>
-    ${s.results.length ? `<div class="rounds">${roundButtons(s.results, 'live')}</div>` : ''}`);
+    ${s.results.length ? `<div class="rounds">${roundButtons(s.results, 'live')}</div>` : ''}${s.phase === 'left' ? rematchButtons(id, s) : ''}`);
+}
+
+/** What to do after a match with a friend. */
+function rematchButtons(id: string, s: State): string {
+  const r = s.rematch, who = esc(s.foe!.name), other = '<button class="plain" data-do="new-game">Invite someone else</button>';
+  if (r && rooms.get(r.id)) return `<button class="go wide" data-do="open-room" data-id="${r.id}">Go to the rematch</button>${other}`;
+  if (r && !r.mine) {
+    return `<p class="alert mild"><b>${who} wants a rematch</b><br>${r.same ? 'With the same deck, so there is no draft.' : 'With a new draft. You pick first.'}</p>
+      <button class="go wide" data-do="accept">Accept rematch</button>${other}`;
+  }
+  if (!rooms.canRematch(id)) return '<button class="go wide" data-do="new-game">Start a new game</button>';
+  return `${s.picks.length === PICKS_EACH * 2 ? '<button class="go wide" data-do="rematch" data-id="same">Rematch with the same deck</button>' : ''}
+    <button class="wide" data-do="rematch" data-id="draft">Rematch with a new draft</button>${other}`;
 }
 
 function watchNext() {
@@ -778,7 +801,7 @@ const actions: Record<string, (el: HTMLElement) => void> = {
   'open-room': (el) => { roomId = el.dataset.id!; go('room'); },
   forget: (el) => {
     const id = el.dataset.id!, waiting = rooms.state(id)!.phase === 'waiting';
-    if (!waiting || confirm('Remove this game? The invite link will stop working.')) { rooms.remove(id); render(); }
+    if (!waiting || confirm(rooms.get(id)!.rival ? 'Take back your rematch request?' : 'Remove this game? The invite link will stop working.')) { rooms.remove(id); render(); }
   },
   paste: () => {
     if (!openInvite(app.querySelector<HTMLInputElement>('#link')!.value)) { notice = 'That is not a Reactions invite link. Copy the whole link and try again.'; render(); }
@@ -799,6 +822,9 @@ const actions: Record<string, (el: HTMLElement) => void> = {
     const { default: QR } = await import('qrcode');
     box.innerHTML = await QR.toString(url, { type: 'svg', margin: 2, errorCorrectionLevel: 'L' });
   },
+  rematch: (el) => { const room = rooms.rematch(roomId!, el.dataset.id === 'same'); if (room) { roomId = room.id; go('room'); } },
+  accept: () => { const room = rooms.acceptRematch(roomId!); if (room) { roomId = room.id; go('room'); } },
+  'same-deck': () => { if (lastShared) startMatch(SHARED, [lastShared, lastShared]); },
   'watch-next': watchNext,
   lock: () => { pick = null; rooms.lock(roomId!); render(); scrollTo(0, 0); },
   'leave-room': () => { if (confirm('Give up this match? The other player will be told.')) { rooms.leave(roomId!); go('home'); } },

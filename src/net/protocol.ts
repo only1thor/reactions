@@ -41,7 +41,9 @@ export type Payload =
   | { t: 'lock'; r: number; seal: string }
   | { t: 'open'; r: number; table: Table; salt: string }
   | { t: 'proof'; secret: string; log: M.Op[][] }
-  | { t: 'leave' };
+  | { t: 'leave' }
+  /** Sent in a finished match: another room for the same two players, hosted by the sender. */
+  | { t: 'rematch'; id: string; key: string; host: string; same: boolean };
 export interface Message { from: string; v: number; p: Payload }
 
 /** One match as kept on this device. `secret` and `log` stay private until the match is over. */
@@ -64,6 +66,10 @@ export interface Room {
   /** How many of those I have watched. */
   watched: number;
   archived?: boolean;
+  /** For a rematch with the same deck: all 20 cards, so there is no draft. */
+  deck?: CardId[];
+  /** For a rematch: who it is against, known before they accept. */
+  rival?: string;
 }
 
 export type Phase = 'waiting' | 'taken' | 'draft' | 'seating' | 'shop' | 'sealed' | 'over' | 'left';
@@ -89,6 +95,8 @@ export interface State {
   verified: boolean;
   /** Someone has played with other rules, so results may differ and checks are off. */
   mixedRules: boolean;
+  /** A rematch one of us has asked for. */
+  rematch: { mine: boolean; id: string; key: string; host: string; same: boolean } | null;
   /** Messages this app should send now, without asking. */
   auto: Payload[];
 }
@@ -120,6 +128,7 @@ export function isPayload(p: any): p is Payload {
     case 'proof': return isHex(p.secret, 64) && Array.isArray(p.log) && p.log.length <= M.MAX_ROUNDS
       && p.log.every((ops: unknown) => Array.isArray(ops) && ops.length <= 2000 && ops.every(Array.isArray));
     case 'leave': return true;
+    case 'rematch': return isHex(p.id, 32) && isHex(p.key, 64) && isHex(p.host, 64) && typeof p.same === 'boolean';
     default: return false;
   }
 }
@@ -148,7 +157,7 @@ export function derive(room: Room, messages: Message[]): State {
   const cheats: string[] = [];
   const s: State = {
     phase: 'waiting', foe: null, hosting, picks: [], myTurn: false, offer: null, round: 0, wins: [0, 0], results: [], result: null,
-    player: null, rng: null, leftByMe: false, cheats, verified: false, mixedRules: false, auto: [],
+    player: null, rng: null, leftByMe: false, cheats, verified: false, mixedRules: false, rematch: null, auto: [],
   };
   type Of<T extends Payload['t']> = Extract<Payload, { t: T }>;
   const find = <T extends Payload['t']>(from: string | undefined, t: T, same: (p: Of<T>) => boolean = () => true) =>
@@ -178,7 +187,8 @@ export function derive(room: Room, messages: Message[]): State {
 
   // --- Draft
   const counts: M.Deck = {};
-  for (let n = 0; n < DRAFT_SIZE; n++) {
+  if (room.deck) for (const id of room.deck) { counts[id] = (counts[id] ?? 0) + 1; s.picks.push(id); }
+  for (let n = s.picks.length; n < DRAFT_SIZE; n++) {
     const by = n % 2 === 0 ? guest : room.host;
     // Known to both as soon as the guest joins, and the same for both, since it's one deck.
     s.offer = offers && joined ? offerFor(room.id, joined.p as Of<'join'>, n, s.picks) : null;
@@ -189,6 +199,10 @@ export function derive(room: Room, messages: Message[]): State {
     counts[p.id] = (counts[p.id] ?? 0) + 1;
     s.picks.push(p.id);
   }
+
+  // If both asked at the same moment, both apps settle on the same one: the lowest id.
+  s.rematch = [me, foePk].flatMap((from) => find(from, 'rematch', (p) => !p.same || s.picks.length === DRAFT_SIZE)
+    .map(({ id, key, host, same }) => ({ mine: from === me, id, key, host, same }))).sort((a, b) => (a.id < b.id ? -1 : 1))[0] ?? null;
 
   const leaver = messages.find((m) => m.p.t === 'leave' && (m.from === me || m.from === foePk));
 
